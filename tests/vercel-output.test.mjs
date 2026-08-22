@@ -8,6 +8,29 @@ async function readOutput(path) {
   return readFile(new URL(path, output), "utf8");
 }
 
+test("install contract keeps Vercel on platform-selected prebuilt sharp", async () => {
+  const [packageJson, lock] = await Promise.all([
+    readFile(new URL("../package.json", import.meta.url), "utf8").then(JSON.parse),
+    readFile(new URL("../package-lock.json", import.meta.url), "utf8").then(JSON.parse),
+  ]);
+  assert.equal(packageJson.devDependencies["@cloudflare/vite-plugin"], "1.53.1");
+  assert.equal(packageJson.devDependencies.wrangler, "4.125.0");
+  assert.equal(packageJson.devDependencies["node-addon-api"], undefined);
+  assert.equal(packageJson.devDependencies["node-gyp"], undefined);
+
+  const sharpPaths = Object.entries(lock.packages)
+    .filter(([path]) => path.endsWith("/sharp"));
+  assert.ok(sharpPaths.length > 0);
+  for (const [, sharp] of sharpPaths) {
+    assert.equal(sharp.version, "0.35.2");
+    assert.equal(sharp.hasInstallScript, undefined);
+  }
+  const linuxPrebuilds = Object.entries(lock.packages)
+    .filter(([path]) => path.endsWith("@img/sharp-linux-x64"));
+  assert.ok(linuxPrebuilds.length > 0);
+  for (const [, prebuild] of linuxPrebuilds) assert.deepEqual(prebuild.libc, ["glibc"]);
+});
+
 test("Vercel output routes the app through Nitro after browser assets", async () => {
   const config = JSON.parse(await readOutput("config.json"));
   assert.equal(config.version, 3);

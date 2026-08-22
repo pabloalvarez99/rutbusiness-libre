@@ -23,7 +23,6 @@ La confirmación remota de este slice significa que la API local persistió el e
 ## Ejecutar el loop completo
 
 ```bash
-# Node 22 LTS (ver .node-version)
 npm install
 RUTBUSINESS_DATA_FILE=./rutbusiness-api-state.json cargo run -p rutbusiness-api
 ```
@@ -37,7 +36,7 @@ curl http://127.0.0.1:8080/health
 
 La API escucha solo en `127.0.0.1:8080`. Los dos espacios y tres asignaciones iniciales se declaran en `crates/api/src/main.rs`; después, sus políticas se cambian mediante `/api/v1/agent-controls` y quedan en el snapshot durable. `rutbusiness-api-state.json` es estado operativo local, no un backup.
 
-El proyecto soporta Node `>=22.13 <23` y fija la versión reproducible en `.node-version`. Las versiones de Cloudflare/Vite y Wrangler están fijadas a la línea que instala el binario precompilado de `sharp`; no se desactivan scripts de instalación.
+El proyecto soporta Node `>=22.13`. Las versiones de Cloudflare/Vite y Wrangler están fijadas a la línea verificada que instala el binario precompilado de `sharp`; no se desactivan scripts de instalación.
 
 ## Verificar
 
