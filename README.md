@@ -4,7 +4,7 @@ Un espacio local-first para que cualquier persona organice sus negocios, proyect
 
 ## Estado
 
-Fases 1, 2 y 3 ejecutables:
+Fases 1, 2 y 3 ejecutables, más la fundación de contratos de fase 4 (sin activar cloud):
 
 - experiencia web/PWA móvil y accesible;
 - múltiples espacios y agentes con contexto visible;
@@ -16,7 +16,9 @@ Fases 1, 2 y 3 ejecutables:
 - kernel Rust con CLP entero, ledger append-only, capacidades por `(space_id, agent_assignment_id)`, máximo entero por registro y número total de registros, todo aplicado antes de ejecutar;
 - recibos auditables e idempotentes para cambios de control, aceptaciones y rechazos; memoria y actividad separadas por espacio y asignación;
 - una cola local ordenada para movimientos y controles: una revocación offline llega al kernel antes de cualquier comando creado después de ella;
-- API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder cada ACK o rechazo durable.
+- API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder cada ACK o rechazo durable;
+- comportamiento `/api/v1` congelado por fixtures HTTP black-box, core de decisión puro y orquestación durable tras un port de aplicación;
+- contratos wire v2 cerrados en `contracts/`: JSON Schema/OpenAPI, tipos estrictos Rust/TypeScript y corpus golden común para canonicalización y SHA-256. No existen rutas `/api/v2` activas en este slice.
 
 La confirmación remota de este slice significa que la API local persistió el evento en su archivo; no significa backup cloud. No hay réplica, restore ensayado, autenticación ni almacenamiento multiusuario. El proceso puede reiniciarse conservando idempotencia si vuelve a usar el mismo `RUTBUSINESS_DATA_FILE`; perder o corromper ese único archivo queda fuera de esta fase y se muestra como error, nunca como datos respaldados.
 
@@ -48,7 +50,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`npm test` cubre fixtures CLP compartidos con Rust, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre contratos económicos estrictos, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo.
+`npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo.
 
 ## Desplegar la web en Vercel
 

@@ -27,15 +27,25 @@
 
 Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en la conversación y código determinista aplica una de las cuatro operaciones existentes.
 
+## Fundación de contrato de fase 4 (implementada, no desplegada)
+
+`contracts/` es el único dueño wire v2. Su JSON Schema 2020-12 y OpenAPI 3.1, tipos/validadores TypeScript y crate Rust comparten `contracts/fixtures/canonicalization.v2.json`. Ese corpus fija aceptación/rechazo, Unicode NFC, UUID canónico, límites numéricos, cambio de un solo campo, bytes canónicos y SHA-256.
+
+`rutbusiness.command.v2` usa objetos cerrados e IDs explícitos. CLP, secuencias y presupuestos cruzan el wire como strings decimales canónicos; espacio, asignación, grant/version, capacidad, snapshot de presupuesto y toda la economía forman el material del digest. No acepta identidad de confirmer: un adapter futuro deberá derivarla de autorización de servidor. ACK/evento/recibo repiten el binding completo. Errores llevan código estable y retryability fija; páginas, conciliación y manifest de exportación son formas estrictas de fundación.
+
+No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio.
+
 ## Capas actuales
 
 - **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
-- **Runtime local:** `app/local-store.ts` y contrato puro probado en `app/sync-contract.ts`.
-- **Kernel Rust:** tipos, invariantes, grants, ledger append-only, aceptación idempotente y receipts, sin dependencia HTTP.
-- **API Rust:** Axum `/api/v1`, un mutex de proceso y snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
-- **Cloud (no implementado):** autenticación, PostgreSQL/RLS, réplica, cifrado, backups y restore pertenecen a fase 4.
+- **Runtime local:** `app/local-store.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
+- **Contratos:** `contracts/`, dueño de formas wire v2 y conformidad cross-runtime; no es un endpoint.
+- **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
+- **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
+- **API Rust:** adapter Axum `/api/v1`, loopback, mutex de proceso y port de snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
+- **Cloud (no implementado):** autenticación, PostgreSQL/RLS, réplica, cifrado, backups y restore siguen fuera de este slice.
 
-## Contratos e invariantes ejecutables
+## Contratos e invariantes ejecutables v1
 
 - ACK: `rutbusiness.sync.ack.v1`, ligado a `space_id`, `idempotency_key`; evento y recibo repiten exactamente tipo, CLP entero y medio de pago del comando.
 - Reconciliación: `rutbusiness.sync.reconcile.v1`, compara también asignación, tipo, CLP entero y medio de pago, siempre bajo un `space_id` de ruta y respuesta.
@@ -51,7 +61,9 @@ El reinicio probado abre el mismo archivo y devuelve el ACK idéntico sin duplic
 
 ## Evolución del monorepo
 
-- `app/`: experiencia PWA y outbox.
-- `crates/kernel`: dominio puro y probado.
-- `crates/api`: adaptador HTTP y persistencia acotada de fase 2.
-- `crates/application`, `crates/storage-*`, `packages/contracts`: se crean solo cuando una fase posterior justifique adapters o clientes generados.
+- `app/`: experiencia PWA y outbox v1 sin migración silenciosa.
+- `contracts/`: contrato v2 cerrado, schemas, tipos y fixtures golden; única fuente wire.
+- `crates/kernel`: decisión pura más aggregate v1 compatible para snapshots existentes.
+- `crates/application`: orquestación candidata→port→publicación.
+- `crates/api`: adapter HTTP v1 y port JSON local de durabilidad acotada.
+- `crates/storage-*` no existe; un adapter de base de datos solo se añadirá con una fase aprobada y su evidencia.

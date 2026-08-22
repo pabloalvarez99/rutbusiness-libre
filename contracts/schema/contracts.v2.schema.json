@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rutbusiness.local/contracts/v2/contracts.schema.json",
+  "title": "RutBusiness strict v2 contract foundation",
+  "description": "Transport-only contract foundation. These schemas do not imply that /api/v2 is deployed.",
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "ClpDecimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,15}$",
+      "x-maximum-decimal": "9007199254740991",
+      "description": "Canonical positive whole CLP, never a JSON number. Runtime validation enforces the maximum."
+    },
+    "U64Decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "x-maximum-decimal": "18446744073709551615"
+    },
+    "PositiveU64Decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "x-maximum-decimal": "18446744073709551615"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "IntentKind": {
+      "enum": ["sale", "credit", "payment", "expense"]
+    },
+    "PaymentMethod": {
+      "enum": ["efectivo", "transferencia", "otro"]
+    },
+    "Capability": {
+      "enum": ["record_sales", "record_credit", "record_payments", "record_expenses"]
+    },
+    "BudgetSnapshotV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_command_clp", "max_commands", "executed_commands"],
+      "properties": {
+        "max_command_clp": { "$ref": "#/$defs/ClpDecimal" },
+        "max_commands": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "executed_commands": { "$ref": "#/$defs/U64Decimal" }
+      }
+    },
+    "AuthorizationBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grant_id", "grant_version", "capability", "budget"],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Uuid" },
+        "grant_version": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "capability": { "$ref": "#/$defs/Capability" },
+        "budget": { "$ref": "#/$defs/BudgetSnapshotV2" }
+      }
+    },
+    "FinancialOperationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "proposal_id", "kind", "description", "amount_clp", "person", "payment_method"],
+      "properties": {
+        "type": { "const": "record_financial" },
+        "proposal_id": { "$ref": "#/$defs/Uuid" },
+        "kind": { "$ref": "#/$defs/IntentKind" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500, "x-unicode-normalization": "NFC" },
+        "amount_clp": { "$ref": "#/$defs/ClpDecimal" },
+        "person": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1, "maxLength": 200, "x-unicode-normalization": "NFC" }] },
+        "payment_method": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/PaymentMethod" }] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "credit" } }, "required": ["kind"] },
+          "then": { "properties": { "payment_method": { "type": "null" }, "person": { "type": "string", "minLength": 1 } } },
+          "else": { "properties": { "payment_method": { "$ref": "#/$defs/PaymentMethod" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "payment" } }, "required": ["kind"] },
+          "then": { "properties": { "person": { "type": "string", "minLength": 1 } } }
+        }
+      ]
+    },
+    "MaterialBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["space_id", "agent_assignment_id", "authorization", "operation"],
+      "properties": {
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "agent_assignment_id": { "$ref": "#/$defs/Uuid" },
+        "authorization": { "$ref": "#/$defs/AuthorizationBindingV2" },
+        "operation": { "$ref": "#/$defs/FinancialOperationV2" }
+      },
+      "description": "All material economic and authorization inputs covered by command_digest. Runtime validation binds kind to capability and amount/count to budget."
+    },
+    "ConfirmationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["review_id", "reviewed_at"],
+      "properties": {
+        "review_id": { "$ref": "#/$defs/Uuid" },
+        "reviewed_at": { "$ref": "#/$defs/Timestamp" }
+      },
+      "description": "Human review evidence only. Confirmer identity is deliberately server-derived and is not accepted here."
+    },
+    "CommandV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "canonicalization", "command_id", "idempotency_key", "binding", "confirmation", "command_digest"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.command.v2" },
+        "canonicalization": { "const": "rutbusiness.canonical-json.v1" },
+        "command_id": { "$ref": "#/$defs/Uuid" },
+        "idempotency_key": { "$ref": "#/$defs/Uuid" },
+        "binding": { "$ref": "#/$defs/MaterialBindingV2" },
+        "confirmation": { "$ref": "#/$defs/ConfirmationV2" },
+        "command_digest": { "$ref": "#/$defs/Sha256" }
+      }
+    },
+    "AcceptedEventV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "sequence", "recorded_at", "server_confirmer_id", "command_id", "idempotency_key", "command_digest", "binding"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/Uuid" },
+        "sequence": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "recorded_at": { "$ref": "#/$defs/Timestamp" },
+        "server_confirmer_id": { "$ref": "#/$defs/Uuid" },
+        "command_id": { "$ref": "#/$defs/Uuid" },
+        "idempotency_key": { "$ref": "#/$defs/Uuid" },
+        "command_digest": { "$ref": "#/$defs/Sha256" },
+        "binding": { "$ref": "#/$defs/MaterialBindingV2" }
+      }
+    },
+    "ReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receipt_id", "event_id", "sequence", "recorded_at", "server_confirmer_id", "command_id", "idempotency_key", "command_digest", "binding"],
+      "properties": {
+        "receipt_id": { "$ref": "#/$defs/Uuid" },
+        "event_id": { "$ref": "#/$defs/Uuid" },
+        "sequence": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "recorded_at": { "$ref": "#/$defs/Timestamp" },
+        "server_confirmer_id": { "$ref": "#/$defs/Uuid" },
+        "command_id": { "$ref": "#/$defs/Uuid" },
+        "idempotency_key": { "$ref": "#/$defs/Uuid" },
+        "command_digest": { "$ref": "#/$defs/Sha256" },
+        "binding": { "$ref": "#/$defs/MaterialBindingV2" }
+      }
+    },
+    "AckV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "command_protocol_version", "canonicalization", "command_id", "idempotency_key", "command_digest", "binding", "server_confirmer_id", "accepted_event", "receipt"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.sync.ack.v2" },
+        "command_protocol_version": { "const": "rutbusiness.command.v2" },
+        "canonicalization": { "const": "rutbusiness.canonical-json.v1" },
+        "command_id": { "$ref": "#/$defs/Uuid" },
+        "idempotency_key": { "$ref": "#/$defs/Uuid" },
+        "command_digest": { "$ref": "#/$defs/Sha256" },
+        "binding": { "$ref": "#/$defs/MaterialBindingV2" },
+        "server_confirmer_id": { "$ref": "#/$defs/Uuid" },
+        "accepted_event": { "$ref": "#/$defs/AcceptedEventV2" },
+        "receipt": { "$ref": "#/$defs/ReceiptV2" }
+      },
+      "description": "Runtime validation requires every command identity/material binding to match in the ACK, event, and receipt."
+    },
+    "ErrorCodeV2": {
+      "enum": ["unknown_protocol", "unknown_field", "invalid_uuid", "malformed_money", "invalid_command_digest", "idempotency_conflict", "validation_failed", "authorization_denied", "capability_denied", "budget_exceeded", "budget_exhausted", "persistence_unavailable", "temporarily_unavailable", "internal_error"]
+    },
+    "ErrorV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "request_protocol_version", "command_id", "idempotency_key", "code", "retryable", "message"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.error.v2" },
+        "request_protocol_version": { "type": ["string", "null"] },
+        "command_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Uuid" }] },
+        "idempotency_key": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Uuid" }] },
+        "code": { "$ref": "#/$defs/ErrorCodeV2" },
+        "retryable": { "type": "boolean" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 }
+      },
+      "description": "Runtime validation enforces the stable retryability mapping documented in contracts/README.md."
+    },
+    "ReconcileEntryV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "event_id", "command_id", "command_digest"],
+      "properties": {
+        "sequence": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "event_id": { "$ref": "#/$defs/Uuid" },
+        "command_id": { "$ref": "#/$defs/Uuid" },
+        "command_digest": { "$ref": "#/$defs/Sha256" }
+      }
+    },
+    "ReconciliationRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "space_id", "accepted"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.reconciliation.request.v2" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "accepted": { "type": "array", "items": { "$ref": "#/$defs/ReconcileEntryV2" } }
+      }
+    },
+    "ReconciliationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "space_id", "status", "remote_sequence", "missing_on_client", "unknown_to_server"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.reconciliation.v2" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "status": { "enum": ["in_sync", "diverged"] },
+        "remote_sequence": { "$ref": "#/$defs/U64Decimal" },
+        "missing_on_client": { "type": "array", "items": { "$ref": "#/$defs/ReconcileEntryV2" } },
+        "unknown_to_server": { "type": "array", "items": { "$ref": "#/$defs/ReconcileEntryV2" } }
+      }
+    },
+    "ChangeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["change_type", "sequence", "event", "receipt"],
+      "properties": {
+        "change_type": { "const": "financial_accepted" },
+        "sequence": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "event": { "$ref": "#/$defs/AcceptedEventV2" },
+        "receipt": { "$ref": "#/$defs/ReceiptV2" }
+      }
+    },
+    "ChangePageV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "space_id", "from_sequence", "next_cursor", "has_more", "changes"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.changes.page.v2" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "from_sequence": { "$ref": "#/$defs/U64Decimal" },
+        "next_cursor": { "type": ["string", "null"] },
+        "has_more": { "type": "boolean" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/ChangeV2" } }
+      }
+    },
+    "ExportFileV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "media_type", "bytes", "sha256"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*$" },
+        "media_type": { "type": "string", "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$" },
+        "bytes": { "$ref": "#/$defs/U64Decimal" },
+        "sha256": { "$ref": "#/$defs/Sha256" }
+      }
+    },
+    "ExportManifestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "export_id", "account_id", "created_at", "schema_version", "files", "root_digest"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.export-manifest.v2" },
+        "export_id": { "$ref": "#/$defs/Uuid" },
+        "account_id": { "$ref": "#/$defs/Uuid" },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "schema_version": { "const": "2" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/ExportFileV2" } },
+        "root_digest": { "$ref": "#/$defs/Sha256" }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/CommandV2" },
+    { "$ref": "#/$defs/AckV2" },
+    { "$ref": "#/$defs/ErrorV2" },
+    { "$ref": "#/$defs/ChangePageV2" },
+    { "$ref": "#/$defs/ReconciliationRequestV2" },
+    { "$ref": "#/$defs/ReconciliationV2" },
+    { "$ref": "#/$defs/ExportManifestV2" }
+  ]
+}

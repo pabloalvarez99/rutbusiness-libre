@@ -1,0 +1,512 @@
+{
+  "fixture_version": "rutbusiness.v1-black-box.v1",
+  "description": "Frozen HTTP characterization of the loopback /api/v1 adapter. Dynamic UUIDs are captured and replayed; $set freezes membership where v1 HashSet ordering was never promised.",
+  "steps": [
+    {
+      "name": "health",
+      "request": { "method": "GET", "path": "/health" },
+      "status": 200,
+      "response": { "status": "ok", "service": "rutbusiness-api", "version": "0.1.0", "persistence": "fsync-atomic-json-v1" }
+    },
+    {
+      "name": "new-space-has-no-agents",
+      "request": { "method": "GET", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/agents" },
+      "status": 200,
+      "response": []
+    },
+    {
+      "name": "missing-grant-is-a-durable-denial",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002010",
+          "proposal": {
+            "id": "0195f000-0000-7000-8000-000000002011",
+            "space_id": "0195f000-0000-7000-8000-000000002001",
+            "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+            "kind": "sale",
+            "description": "Sin permiso",
+            "amount": 100,
+            "person": null,
+            "payment_method": "efectivo",
+            "risk": "amber"
+          },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": {
+        "error": "Concede el permiso para anotar ventas en este espacio y vuelve a intentarlo",
+        "denial_receipt": {
+          "id": { "$capture": "missing_grant_receipt", "$type": "uuid" },
+          "command_key": "0195f000-0000-7000-8000-000000002010",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "reason": "missing_capability",
+          "message": "Concede el permiso para anotar ventas en este espacio y vuelve a intentarlo",
+          "required_capability": "record_sales",
+          "kind": "sale",
+          "amount": 100,
+          "payment_method": "efectivo",
+          "max_command_clp": null,
+          "remaining_commands": null
+        }
+      }
+    },
+    {
+      "name": "missing-grant-retry-is-identical",
+      "request_ref": "missing-grant-is-a-durable-denial",
+      "status": 422,
+      "response_ref": "missing-grant-is-a-durable-denial"
+    },
+    {
+      "name": "changed-one-field-denial-key-conflicts",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002010",
+          "proposal": {
+            "id": "0195f000-0000-7000-8000-000000002011",
+            "space_id": "0195f000-0000-7000-8000-000000002001",
+            "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+            "kind": "sale",
+            "description": "Sin permiso cambiado",
+            "amount": 100,
+            "person": null,
+            "payment_method": "efectivo",
+            "risk": "amber"
+          },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 409,
+      "response": { "error": "la clave idempotente ya pertenece a otro comando" }
+    },
+    {
+      "name": "configure-all-v1-capabilities-and-budget",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/agent-controls",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002020",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003",
+          "display_name": "Caja",
+          "capabilities": ["record_sales", "record_credit", "record_payments", "record_expenses"],
+          "budget": { "max_command_clp": 5000, "max_commands": 4 }
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.agent-control.ack.v1",
+        "space_id": "0195f000-0000-7000-8000-000000002001",
+        "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+        "idempotency_key": "0195f000-0000-7000-8000-000000002020",
+        "assignment": {
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "id": "0195f000-0000-7000-8000-000000002002",
+          "display_name": "Caja",
+          "capabilities": { "$set": ["record_sales", "record_credit", "record_payments", "record_expenses"] },
+          "budget": { "max_command_clp": 5000, "max_commands": 4 },
+          "executed_commands": 0
+        },
+        "receipt": {
+          "id": { "$capture": "control_receipt", "$type": "uuid" },
+          "command_key": "0195f000-0000-7000-8000-000000002020",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "granted": { "$set": ["record_sales", "record_credit", "record_payments", "record_expenses"] },
+          "revoked": [],
+          "budget": { "max_command_clp": 5000, "max_commands": 4 },
+          "message": "Permisos y límites aplicados por el kernel"
+        }
+      }
+    },
+    {
+      "name": "control-retry-is-identical",
+      "request_ref": "configure-all-v1-capabilities-and-budget",
+      "status": 200,
+      "response_ref": "configure-all-v1-capabilities-and-budget"
+    },
+    {
+      "name": "changed-one-field-control-key-conflicts",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/agent-controls",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002020",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003",
+          "display_name": "Caja",
+          "capabilities": ["record_sales", "record_credit", "record_payments", "record_expenses"],
+          "budget": { "max_command_clp": 5000, "max_commands": 5 }
+        }
+      },
+      "status": 409,
+      "response": { "error": "la clave idempotente ya pertenece a otro comando" }
+    },
+    {
+      "name": "zero-money-fails-closed",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002030",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002031", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "description": "Cero", "amount": 0, "person": null, "payment_method": "efectivo", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "$contains": "proposal.amount: el monto debe ser mayor que cero" }
+    },
+    {
+      "name": "fractional-money-fails-closed",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002032",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002033", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "description": "Fracción", "amount": 4500.5, "person": null, "payment_method": "efectivo", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "$contains": "proposal.amount: invalid type: floating point" }
+    },
+    {
+      "name": "sale-requires-payment-method",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002034",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002035", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "description": "Sin medio", "amount": 100, "person": null, "payment_method": null, "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "error": "elige un medio de pago para este movimiento" }
+    },
+    {
+      "name": "credit-forbids-payment-method",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002036",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002037", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "description": "Fiado con medio", "amount": 100, "person": "Ana", "payment_method": "efectivo", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "error": "un fiado no lleva medio de pago" }
+    },
+    {
+      "name": "payment-requires-person",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002038",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002039", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "description": "Abono sin persona", "amount": 100, "person": null, "payment_method": "transferencia", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "error": "fiados y abonos requieren una persona" }
+    },
+    {
+      "name": "unknown-payment-enum-fails-deserialization",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-00000000203a",
+          "proposal": { "id": "0195f000-0000-7000-8000-00000000203b", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "description": "Medio desconocido", "amount": 100, "person": null, "payment_method": "tarjeta", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": { "$contains": "unknown variant `tarjeta`" }
+    },
+    {
+      "name": "amount-over-agent-maximum-is-durable-denial",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002040",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002041", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "description": "Muy grande", "amount": 5001, "person": null, "payment_method": "otro", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": {
+        "error": "El monto supera el máximo por registro de $5000. Aumenta ese límite o reduce el monto",
+        "denial_receipt": {
+          "id": { "$capture": "amount_denial_receipt", "$type": "uuid" },
+          "command_key": "0195f000-0000-7000-8000-000000002040",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "reason": "command_amount_exceeded",
+          "message": "El monto supera el máximo por registro de $5000. Aumenta ese límite o reduce el monto",
+          "required_capability": "record_expenses",
+          "kind": "expense",
+          "amount": 5001,
+          "payment_method": "otro",
+          "max_command_clp": 5000,
+          "remaining_commands": 4
+        }
+      }
+    },
+    {
+      "name": "sale-ack-preserves-v1-unknown-field-tolerance",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "body": {
+          "legacy_queue_note": "v1 ignored this",
+          "idempotency_key": "0195f000-0000-7000-8000-000000002050",
+          "proposal": {
+            "legacy_proposal_note": "v1 ignored this too",
+            "id": "0195f000-0000-7000-8000-000000002051",
+            "space_id": "0195f000-0000-7000-8000-000000002001",
+            "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+            "kind": "sale",
+            "description": "Venta efectivo",
+            "amount": 4500,
+            "person": null,
+            "payment_method": "efectivo",
+            "risk": "amber"
+          },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.ack.v1",
+        "space_id": "0195f000-0000-7000-8000-000000002001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000002050",
+        "accepted_event": {
+          "id": { "$capture": "sale_event", "$type": "uuid" },
+          "sequence": 1,
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "kind": "sale",
+          "amount": 4500,
+          "description": "Venta efectivo",
+          "person": null,
+          "payment_method": "efectivo",
+          "command_key": "0195f000-0000-7000-8000-000000002050"
+        },
+        "receipt": {
+          "id": { "$capture": "sale_receipt", "$type": "uuid" },
+          "command_key": "0195f000-0000-7000-8000-000000002050",
+          "space_id": "0195f000-0000-7000-8000-000000002001",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000002002",
+          "ledger_event_id": { "$ref": "sale_event" },
+          "kind": "sale",
+          "amount": 4500,
+          "payment_method": "efectivo"
+        }
+      }
+    },
+    {
+      "name": "credit-ack-preserves-null-payment",
+      "request": {
+        "method": "POST", "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002052",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002053", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "description": "Fiado a Ana", "amount": 1200, "person": "Ana", "payment_method": null, "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.ack.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "idempotency_key": "0195f000-0000-7000-8000-000000002052",
+        "accepted_event": { "id": { "$capture": "credit_event", "$type": "uuid" }, "sequence": 2, "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "amount": 1200, "description": "Fiado a Ana", "person": "Ana", "payment_method": null, "command_key": "0195f000-0000-7000-8000-000000002052" },
+        "receipt": { "id": { "$capture": "credit_receipt", "$type": "uuid" }, "command_key": "0195f000-0000-7000-8000-000000002052", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "ledger_event_id": { "$ref": "credit_event" }, "kind": "credit", "amount": 1200, "payment_method": null }
+      }
+    },
+    {
+      "name": "payment-ack-preserves-transfer-and-person",
+      "request": {
+        "method": "POST", "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002054",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002055", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "description": "Abono de Ana", "amount": 300, "person": "Ana", "payment_method": "transferencia", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.ack.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "idempotency_key": "0195f000-0000-7000-8000-000000002054",
+        "accepted_event": { "id": { "$capture": "payment_event", "$type": "uuid" }, "sequence": 3, "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "amount": 300, "description": "Abono de Ana", "person": "Ana", "payment_method": "transferencia", "command_key": "0195f000-0000-7000-8000-000000002054" },
+        "receipt": { "id": { "$capture": "payment_receipt", "$type": "uuid" }, "command_key": "0195f000-0000-7000-8000-000000002054", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "ledger_event_id": { "$ref": "payment_event" }, "kind": "payment", "amount": 300, "payment_method": "transferencia" }
+      }
+    },
+    {
+      "name": "expense-ack-preserves-other-payment",
+      "request": {
+        "method": "POST", "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002056",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002057", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "description": "Compra insumo", "amount": 700, "person": null, "payment_method": "otro", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.ack.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "idempotency_key": "0195f000-0000-7000-8000-000000002056",
+        "accepted_event": { "id": { "$capture": "expense_event", "$type": "uuid" }, "sequence": 4, "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "amount": 700, "description": "Compra insumo", "person": null, "payment_method": "otro", "command_key": "0195f000-0000-7000-8000-000000002056" },
+        "receipt": { "id": { "$capture": "expense_receipt", "$type": "uuid" }, "command_key": "0195f000-0000-7000-8000-000000002056", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "ledger_event_id": { "$ref": "expense_event" }, "kind": "expense", "amount": 700, "payment_method": "otro" }
+      }
+    },
+    {
+      "name": "budget-count-exhaustion-is-durable-denial",
+      "request": {
+        "method": "POST", "path": "/api/v1/commands",
+        "body": {
+          "idempotency_key": "0195f000-0000-7000-8000-000000002058",
+          "proposal": { "id": "0195f000-0000-7000-8000-000000002059", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "description": "Quinta venta", "amount": 1, "person": null, "payment_method": "efectivo", "risk": "amber" },
+          "confirmed_by": "0195f000-0000-7000-8000-000000002003"
+        }
+      },
+      "status": 422,
+      "response": {
+        "error": "Se agotó el número de registros permitido. Aumenta el límite en Control de agentes",
+        "denial_receipt": {
+          "id": { "$capture": "budget_denial_receipt", "$type": "uuid" }, "command_key": "0195f000-0000-7000-8000-000000002058", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "reason": "command_budget_exhausted", "message": "Se agotó el número de registros permitido. Aumenta el límite en Control de agentes", "required_capability": "record_sales", "kind": "sale", "amount": 1, "payment_method": "efectivo", "max_command_clp": 5000, "remaining_commands": 0
+        }
+      }
+    },
+    {
+      "name": "list-agent-reflects-four-accepted-commands",
+      "request": { "method": "GET", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/agents" },
+      "status": 200,
+      "response": [{
+        "space_id": "0195f000-0000-7000-8000-000000002001", "id": "0195f000-0000-7000-8000-000000002002", "display_name": "Caja", "capabilities": { "$set": ["record_sales", "record_credit", "record_payments", "record_expenses"] }, "budget": { "max_command_clp": 5000, "max_commands": 4 }, "executed_commands": 4
+      }]
+    },
+    {
+      "name": "empty-reconciliation-reports-all-server-events-without-merging",
+      "request": {
+        "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation",
+        "body": { "protocol_version": "rutbusiness.sync.reconcile.v1", "accepted": [] }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.reconcile.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "status": "diverged", "remote_sequence": 4,
+        "missing_on_client": [
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "efectivo" },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002052", "event_id": { "$ref": "credit_event" }, "sequence": 2, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "amount": 1200, "payment_method": null },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002054", "event_id": { "$ref": "payment_event" }, "sequence": 3, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "amount": 300, "payment_method": "transferencia" },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002056", "event_id": { "$ref": "expense_event" }, "sequence": 4, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "amount": 700, "payment_method": "otro" }
+        ],
+        "unknown_to_server": []
+      }
+    },
+    {
+      "name": "economic-reconciliation-mismatch-reports-both-sides",
+      "request": {
+        "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation",
+        "body": {
+          "protocol_version": "rutbusiness.sync.reconcile.v1",
+          "accepted": [
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "transferencia" }
+          ]
+        }
+      },
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.sync.reconcile.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "status": "diverged", "remote_sequence": 4,
+        "missing_on_client": [
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "efectivo" },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002052", "event_id": { "$ref": "credit_event" }, "sequence": 2, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "amount": 1200, "payment_method": null },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002054", "event_id": { "$ref": "payment_event" }, "sequence": 3, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "amount": 300, "payment_method": "transferencia" },
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002056", "event_id": { "$ref": "expense_event" }, "sequence": 4, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "amount": 700, "payment_method": "otro" }
+        ],
+        "unknown_to_server": [
+          { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "transferencia" }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-reconciliation-entry-fails",
+      "request": {
+        "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation",
+        "body": {
+          "protocol_version": "rutbusiness.sync.reconcile.v1",
+          "accepted": [
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "efectivo" },
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "efectivo" }
+          ]
+        }
+      },
+      "status": 400,
+      "response": { "error": "la conciliación debe respetar una secuencia estrictamente creciente" }
+    },
+    {
+      "name": "exact-reconciliation-is-in-sync",
+      "request": {
+        "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation",
+        "body": {
+          "protocol_version": "rutbusiness.sync.reconcile.v1",
+          "accepted": [
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002050", "event_id": { "$ref": "sale_event" }, "sequence": 1, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "sale", "amount": 4500, "payment_method": "efectivo" },
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002052", "event_id": { "$ref": "credit_event" }, "sequence": 2, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "credit", "amount": 1200, "payment_method": null },
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002054", "event_id": { "$ref": "payment_event" }, "sequence": 3, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "payment", "amount": 300, "payment_method": "transferencia" },
+            { "idempotency_key": "0195f000-0000-7000-8000-000000002056", "event_id": { "$ref": "expense_event" }, "sequence": 4, "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "kind": "expense", "amount": 700, "payment_method": "otro" }
+          ]
+        }
+      },
+      "status": 200,
+      "response": { "protocol_version": "rutbusiness.sync.reconcile.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "status": "in_sync", "remote_sequence": 4, "missing_on_client": [], "unknown_to_server": [] }
+    },
+    {
+      "name": "wrong-reconciliation-version-fails",
+      "request": { "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation", "body": { "protocol_version": "rutbusiness.sync.reconcile.v2", "accepted": [] } },
+      "status": 400,
+      "response": { "error": "versión de reconciliación no compatible" }
+    },
+    {
+      "name": "unknown-reconciliation-field-fails-closed",
+      "request": { "method": "POST", "path": "/api/v1/spaces/0195f000-0000-7000-8000-000000002001/reconciliation", "body": { "protocol_version": "rutbusiness.sync.reconcile.v1", "accepted": [], "merge": true } },
+      "status": 422,
+      "response": { "$contains": "unknown field `merge`" }
+    },
+    {
+      "name": "restart-sale-retry-keeps-identical-ack-and-receipt",
+      "restart": true,
+      "request_ref": "sale-ack-preserves-v1-unknown-field-tolerance",
+      "status": 200,
+      "response_ref": "sale-ack-preserves-v1-unknown-field-tolerance"
+    },
+    {
+      "name": "restart-budget-denial-retry-keeps-identical-receipt",
+      "request_ref": "budget-count-exhaustion-is-durable-denial",
+      "status": 422,
+      "response_ref": "budget-count-exhaustion-is-durable-denial"
+    },
+    {
+      "name": "restart-control-retry-keeps-identical-receipt-and-count",
+      "request_ref": "configure-all-v1-capabilities-and-budget",
+      "status": 200,
+      "response": {
+        "protocol_version": "rutbusiness.agent-control.ack.v1", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "idempotency_key": "0195f000-0000-7000-8000-000000002020",
+        "assignment": { "space_id": "0195f000-0000-7000-8000-000000002001", "id": "0195f000-0000-7000-8000-000000002002", "display_name": "Caja", "capabilities": { "$set": ["record_sales", "record_credit", "record_payments", "record_expenses"] }, "budget": { "max_command_clp": 5000, "max_commands": 4 }, "executed_commands": 4 },
+        "receipt": { "id": { "$ref": "control_receipt" }, "command_key": "0195f000-0000-7000-8000-000000002020", "space_id": "0195f000-0000-7000-8000-000000002001", "agent_assignment_id": "0195f000-0000-7000-8000-000000002002", "granted": { "$set": ["record_sales", "record_credit", "record_payments", "record_expenses"] }, "revoked": [], "budget": { "max_command_clp": 5000, "max_commands": 4 }, "message": "Permisos y límites aplicados por el kernel" }
+      }
+    },
+    {
+      "name": "restart-reconciliation-remains-read-only-and-in-sync",
+      "request_ref": "exact-reconciliation-is-in-sync",
+      "status": 200,
+      "response_ref": "exact-reconciliation-is-in-sync"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+[package]
+name = "rutbusiness-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rutbusiness-kernel = { path = "../kernel" }
+thiserror.workspace = true
+uuid.workspace = true

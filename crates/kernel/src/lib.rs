@@ -336,6 +336,281 @@ struct AcceptedControl {
     receipt: ControlReceipt,
 }
 
+/// Immutable authorization facts supplied by an application adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantBudgetSnapshot {
+    pub space_id: SpaceId,
+    pub agent_assignment_id: AgentAssignmentId,
+    pub capabilities: HashSet<Capability>,
+    pub budget: Budget,
+    pub executed_commands: u64,
+}
+
+impl From<&AgentAssignment> for GrantBudgetSnapshot {
+    fn from(value: &AgentAssignment) -> Self {
+        Self {
+            space_id: value.space_id,
+            agent_assignment_id: value.id,
+            capabilities: value.capabilities.clone(),
+            budget: value.budget,
+            executed_commands: value.executed_commands,
+        }
+    }
+}
+
+/// A prior durable decision is an explicit input, never an implicit lookup by the core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriorFinancialDecision {
+    Accepted {
+        command: ConfirmedCommand,
+        result: AcceptedResult,
+    },
+    Denied {
+        command: ConfirmedCommand,
+        receipt: DenialReceipt,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinancialPersistenceContext {
+    pub prior: Option<PriorFinancialDecision>,
+}
+
+/// IDs, sequence, time, authorization and persistence facts are all supplied.
+/// The v1 result does not serialize time; accepting it here prevents a future
+/// decision core from consulting a clock while preserving the frozen wire shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinancialDecisionInput {
+    pub event_id: Uuid,
+    pub receipt_id: Uuid,
+    pub sequence: u64,
+    pub decided_at_unix_ms: u64,
+    pub authorization: Option<GrantBudgetSnapshot>,
+    pub persistence: FinancialPersistenceContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinancialDecisionOutput {
+    pub decision: ExecutionDecision,
+    pub increment_executed_commands: bool,
+}
+
+/// Pure financial validation and decision. It performs no I/O, mutation, UUID
+/// generation or clock access.
+pub fn decide_financial(
+    command: &ConfirmedCommand,
+    input: &FinancialDecisionInput,
+) -> Result<FinancialDecisionOutput, DomainError> {
+    if let Some(prior) = &input.persistence.prior {
+        return match prior {
+            PriorFinancialDecision::Accepted {
+                command: original,
+                result,
+            } if original == command => Ok(FinancialDecisionOutput {
+                decision: ExecutionDecision::Accepted(result.clone()),
+                increment_executed_commands: false,
+            }),
+            PriorFinancialDecision::Denied {
+                command: original,
+                receipt,
+            } if original == command => Ok(FinancialDecisionOutput {
+                decision: ExecutionDecision::Denied(receipt.clone()),
+                increment_executed_commands: false,
+            }),
+            _ => Err(DomainError::IdempotencyConflict),
+        };
+    }
+
+    validate_proposal(&command.proposal)?;
+    let proposal = &command.proposal;
+    let capability = proposal.kind.required_capability();
+    let policy = input.authorization.as_ref().filter(|snapshot| {
+        snapshot.space_id == proposal.space_id
+            && snapshot.agent_assignment_id == proposal.agent_assignment_id
+    });
+    let denial = if policy.is_none_or(|item| !item.capabilities.contains(&capability)) {
+        Some((
+            DenialReason::MissingCapability,
+            format!(
+                "Concede el permiso para {} en este espacio y vuelve a intentarlo",
+                capability_label(capability)
+            ),
+            None,
+            None,
+        ))
+    } else {
+        let policy = policy.expect("checked above");
+        if proposal.amount.value() > policy.budget.max_command_clp {
+            Some((
+                DenialReason::CommandAmountExceeded,
+                format!(
+                    "El monto supera el máximo por registro de ${}. Aumenta ese límite o reduce el monto",
+                    policy.budget.max_command_clp
+                ),
+                Some(policy.budget.max_command_clp),
+                Some(
+                    policy
+                        .budget
+                        .max_commands
+                        .saturating_sub(policy.executed_commands),
+                ),
+            ))
+        } else if policy.executed_commands >= policy.budget.max_commands {
+            Some((
+                DenialReason::CommandBudgetExhausted,
+                "Se agotó el número de registros permitido. Aumenta el límite en Control de agentes".to_owned(),
+                Some(policy.budget.max_command_clp),
+                Some(0),
+            ))
+        } else {
+            None
+        }
+    };
+
+    if let Some((reason, message, max_command_clp, remaining_commands)) = denial {
+        return Ok(FinancialDecisionOutput {
+            decision: ExecutionDecision::Denied(DenialReceipt {
+                id: input.receipt_id,
+                command_key: command.idempotency_key,
+                space_id: proposal.space_id,
+                agent_assignment_id: proposal.agent_assignment_id,
+                reason,
+                message,
+                required_capability: capability,
+                kind: proposal.kind,
+                amount: proposal.amount,
+                payment_method: proposal.payment_method,
+                max_command_clp,
+                remaining_commands,
+            }),
+            increment_executed_commands: false,
+        });
+    }
+
+    let event = LedgerEvent {
+        id: input.event_id,
+        sequence: input.sequence,
+        space_id: proposal.space_id,
+        agent_assignment_id: proposal.agent_assignment_id,
+        kind: proposal.kind,
+        amount: proposal.amount,
+        description: proposal.description.clone(),
+        person: proposal.person.clone(),
+        payment_method: proposal.payment_method,
+        command_key: command.idempotency_key,
+    };
+    let receipt = Receipt {
+        id: input.receipt_id,
+        command_key: command.idempotency_key,
+        space_id: proposal.space_id,
+        agent_assignment_id: proposal.agent_assignment_id,
+        ledger_event_id: event.id,
+        kind: proposal.kind,
+        amount: proposal.amount,
+        payment_method: proposal.payment_method,
+    };
+    let _server_time_is_an_explicit_input = input.decided_at_unix_ms;
+    Ok(FinancialDecisionOutput {
+        decision: ExecutionDecision::Accepted(AcceptedResult { event, receipt }),
+        increment_executed_commands: true,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorControlDecision {
+    pub command: ControlCommand,
+    pub receipt: ControlReceipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlPersistenceContext {
+    pub prior: Option<PriorControlDecision>,
+    pub previous_assignment: Option<AgentAssignment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlDecisionInput {
+    pub receipt_id: Uuid,
+    pub decided_at_unix_ms: u64,
+    pub persistence: ControlPersistenceContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlDecisionOutput {
+    pub assignment: AgentAssignment,
+    pub receipt: ControlReceipt,
+}
+
+/// Pure grant/budget policy decision with prior durable state supplied explicitly.
+pub fn decide_control(
+    command: &ControlCommand,
+    input: &ControlDecisionInput,
+) -> Result<ControlDecisionOutput, DomainError> {
+    if let Some(prior) = &input.persistence.prior {
+        return if prior.command == *command {
+            let assignment = input
+                .persistence
+                .previous_assignment
+                .clone()
+                .ok_or(DomainError::IdempotencyConflict)?;
+            Ok(ControlDecisionOutput {
+                assignment,
+                receipt: prior.receipt.clone(),
+            })
+        } else {
+            Err(DomainError::IdempotencyConflict)
+        };
+    }
+    let name = command.display_name.trim();
+    if name.is_empty() {
+        return Err(DomainError::MissingAgentName);
+    }
+    Budget::new(command.budget.max_command_clp, command.budget.max_commands)?;
+    let previous_capabilities = input
+        .persistence
+        .previous_assignment
+        .as_ref()
+        .map_or_else(HashSet::new, |item| item.capabilities.clone());
+    let executed_commands = input
+        .persistence
+        .previous_assignment
+        .as_ref()
+        .map_or(0, |item| item.executed_commands);
+    let mut granted = command
+        .capabilities
+        .difference(&previous_capabilities)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut revoked = previous_capabilities
+        .difference(&command.capabilities)
+        .copied()
+        .collect::<Vec<_>>();
+    granted.sort_by_key(|capability| format!("{capability:?}"));
+    revoked.sort_by_key(|capability| format!("{capability:?}"));
+    let receipt = ControlReceipt {
+        id: input.receipt_id,
+        command_key: command.idempotency_key,
+        space_id: command.space_id,
+        agent_assignment_id: command.agent_assignment_id,
+        granted,
+        revoked,
+        budget: command.budget,
+        message: "Permisos y límites aplicados por el kernel".to_owned(),
+    };
+    let _server_time_is_an_explicit_input = input.decided_at_unix_ms;
+    Ok(ControlDecisionOutput {
+        assignment: AgentAssignment {
+            space_id: command.space_id,
+            id: command.agent_assignment_id,
+            display_name: name.to_owned(),
+            capabilities: command.capabilities.clone(),
+            budget: command.budget,
+            executed_commands,
+        },
+        receipt,
+    })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Engine {
     // Retained for backward-compatible phase-2 snapshots. New policy uses assignments.
@@ -421,192 +696,142 @@ impl Engine {
     }
 
     pub fn configure(&mut self, command: ControlCommand) -> Result<ControlReceipt, DomainError> {
-        if let Some(accepted) = self.controls.get(&command.idempotency_key) {
-            return if accepted.command == command {
-                Ok(accepted.receipt.clone())
-            } else {
-                Err(DomainError::IdempotencyConflict)
-            };
-        }
-        let name = command.display_name.trim();
-        if name.is_empty() {
-            return Err(DomainError::MissingAgentName);
-        }
-        Budget::new(command.budget.max_command_clp, command.budget.max_commands)?;
+        self.configure_with_inputs(command, Uuid::now_v7(), current_unix_ms())
+    }
+
+    /// Stateful compatibility shell. New application adapters supply IDs and
+    /// time here and the pure core supplies the decision.
+    pub fn configure_with_inputs(
+        &mut self,
+        command: ControlCommand,
+        receipt_id: Uuid,
+        decided_at_unix_ms: u64,
+    ) -> Result<ControlReceipt, DomainError> {
         let key = scope_key(command.space_id, command.agent_assignment_id);
-        let previous = self.assignments.get(&key);
-        let previous_capabilities =
-            previous.map_or_else(HashSet::new, |item| item.capabilities.clone());
-        let executed_commands = previous.map_or(0, |item| item.executed_commands);
-        let mut granted = command
-            .capabilities
-            .difference(&previous_capabilities)
-            .copied()
-            .collect::<Vec<_>>();
-        let mut revoked = previous_capabilities
-            .difference(&command.capabilities)
-            .copied()
-            .collect::<Vec<_>>();
-        granted.sort_by_key(|capability| format!("{capability:?}"));
-        revoked.sort_by_key(|capability| format!("{capability:?}"));
-        let receipt = ControlReceipt {
-            id: Uuid::now_v7(),
-            command_key: command.idempotency_key,
-            space_id: command.space_id,
-            agent_assignment_id: command.agent_assignment_id,
-            granted,
-            revoked,
-            budget: command.budget,
-            message: "Permisos y límites aplicados por el kernel".to_owned(),
-        };
-        self.assignments.insert(
-            key.clone(),
-            AgentAssignment {
-                space_id: command.space_id,
-                id: command.agent_assignment_id,
-                display_name: name.to_owned(),
-                capabilities: command.capabilities.clone(),
-                budget: command.budget,
-                executed_commands,
+        let prior =
+            self.controls
+                .get(&command.idempotency_key)
+                .map(|accepted| PriorControlDecision {
+                    command: accepted.command.clone(),
+                    receipt: accepted.receipt.clone(),
+                });
+        let replay = prior.is_some();
+        let output = decide_control(
+            &command,
+            &ControlDecisionInput {
+                receipt_id,
+                decided_at_unix_ms,
+                persistence: ControlPersistenceContext {
+                    prior,
+                    previous_assignment: self.assignments.get(&key).cloned(),
+                },
             },
-        );
+        )?;
+        if replay {
+            return Ok(output.receipt);
+        }
+        self.assignments.insert(key.clone(), output.assignment);
         self.grants
             .remove(&(command.space_id, command.agent_assignment_id));
         self.control_activity
             .entry(key)
             .or_default()
-            .push(receipt.clone());
+            .push(output.receipt.clone());
         self.controls.insert(
             command.idempotency_key,
             AcceptedControl {
                 command,
-                receipt: receipt.clone(),
+                receipt: output.receipt.clone(),
             },
         );
-        Ok(receipt)
+        Ok(output.receipt)
     }
 
     pub fn attempt(&mut self, command: ConfirmedCommand) -> Result<ExecutionDecision, DomainError> {
-        if let Some(accepted) = self.accepted.get(&command.idempotency_key) {
-            return if accepted.command == command {
-                Ok(ExecutionDecision::Accepted(accepted.result.clone()))
-            } else {
-                Err(DomainError::IdempotencyConflict)
-            };
-        }
-        if let Some(denied) = self.denied.get(&command.idempotency_key) {
-            return if denied.command == command {
-                Ok(ExecutionDecision::Denied(denied.receipt.clone()))
-            } else {
-                Err(DomainError::IdempotencyConflict)
-            };
-        }
-        self.validate_proposal(&command.proposal)?;
+        self.attempt_with_inputs(command, Uuid::now_v7(), Uuid::now_v7(), current_unix_ms())
+    }
+
+    /// Stateful compatibility shell around [`decide_financial`]. The
+    /// application layer owns generation of these nondeterministic inputs.
+    pub fn attempt_with_inputs(
+        &mut self,
+        command: ConfirmedCommand,
+        event_id: Uuid,
+        receipt_id: Uuid,
+        decided_at_unix_ms: u64,
+    ) -> Result<ExecutionDecision, DomainError> {
         let proposal = &command.proposal;
         let key = scope_key(proposal.space_id, proposal.agent_assignment_id);
-        let capability = proposal.kind.required_capability();
-        let policy = self.assignments.get(&key);
-        let denial = if policy.is_none_or(|item| !item.capabilities.contains(&capability)) {
-            Some((
-                DenialReason::MissingCapability,
-                format!(
-                    "Concede el permiso para {} en este espacio y vuelve a intentarlo",
-                    capability_label(capability)
-                ),
-                None,
-                None,
-            ))
-        } else {
-            let policy = policy.expect("checked above");
-            if proposal.amount.value() > policy.budget.max_command_clp {
-                Some((
-                    DenialReason::CommandAmountExceeded,
-                    format!(
-                        "El monto supera el máximo por registro de ${}. Aumenta ese límite o reduce el monto",
-                        policy.budget.max_command_clp
-                    ),
-                    Some(policy.budget.max_command_clp),
-                    Some(
-                        policy
-                            .budget
-                            .max_commands
-                            .saturating_sub(policy.executed_commands),
-                    ),
-                ))
-            } else if policy.executed_commands >= policy.budget.max_commands {
-                Some((DenialReason::CommandBudgetExhausted, "Se agotó el número de registros permitido. Aumenta el límite en Control de agentes".to_owned(), Some(policy.budget.max_command_clp), Some(0)))
-            } else {
-                None
-            }
-        };
-        if let Some((reason, message, max_command_clp, remaining_commands)) = denial {
-            let receipt = DenialReceipt {
-                id: Uuid::now_v7(),
-                command_key: command.idempotency_key,
-                space_id: proposal.space_id,
-                agent_assignment_id: proposal.agent_assignment_id,
-                reason,
-                message,
-                required_capability: capability,
-                kind: proposal.kind,
-                amount: proposal.amount,
-                payment_method: proposal.payment_method,
-                max_command_clp,
-                remaining_commands,
-            };
-            self.denial_activity
-                .entry(key)
-                .or_default()
-                .push(receipt.clone());
-            self.denied.insert(
-                command.idempotency_key,
-                DeniedCommand {
-                    command,
-                    receipt: receipt.clone(),
-                },
-            );
-            return Ok(ExecutionDecision::Denied(receipt));
-        }
-        let events = self.ledger.entry(proposal.space_id).or_default();
-        let event = LedgerEvent {
-            id: Uuid::now_v7(),
-            sequence: events.len() as u64 + 1,
-            space_id: proposal.space_id,
-            agent_assignment_id: proposal.agent_assignment_id,
-            kind: proposal.kind,
-            amount: proposal.amount,
-            description: proposal.description.clone(),
-            person: proposal.person.clone(),
-            payment_method: proposal.payment_method,
-            command_key: command.idempotency_key,
-        };
-        let receipt = Receipt {
-            id: Uuid::now_v7(),
-            command_key: command.idempotency_key,
-            space_id: proposal.space_id,
-            agent_assignment_id: proposal.agent_assignment_id,
-            ledger_event_id: event.id,
-            kind: proposal.kind,
-            amount: proposal.amount,
-            payment_method: proposal.payment_method,
-        };
-        let result = AcceptedResult {
-            event: event.clone(),
-            receipt,
-        };
-        events.push(event);
-        self.assignments
-            .get_mut(&key)
-            .expect("policy checked")
-            .executed_commands += 1;
-        self.accepted.insert(
-            command.idempotency_key,
-            AcceptedCommand {
-                command,
-                result: result.clone(),
+        let prior = self
+            .accepted
+            .get(&command.idempotency_key)
+            .map(|accepted| PriorFinancialDecision::Accepted {
+                command: accepted.command.clone(),
+                result: accepted.result.clone(),
+            })
+            .or_else(|| {
+                self.denied.get(&command.idempotency_key).map(|denied| {
+                    PriorFinancialDecision::Denied {
+                        command: denied.command.clone(),
+                        receipt: denied.receipt.clone(),
+                    }
+                })
+            });
+        let replay = prior.is_some();
+        let sequence = self.ledger.get(&proposal.space_id).map_or(1, |events| {
+            u64::try_from(events.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(1)
+        });
+        let output = decide_financial(
+            &command,
+            &FinancialDecisionInput {
+                event_id,
+                receipt_id,
+                sequence,
+                decided_at_unix_ms,
+                authorization: self.assignments.get(&key).map(GrantBudgetSnapshot::from),
+                persistence: FinancialPersistenceContext { prior },
             },
-        );
-        Ok(ExecutionDecision::Accepted(result))
+        )?;
+        if replay {
+            return Ok(output.decision);
+        }
+        match &output.decision {
+            ExecutionDecision::Denied(receipt) => {
+                self.denial_activity
+                    .entry(key)
+                    .or_default()
+                    .push(receipt.clone());
+                self.denied.insert(
+                    command.idempotency_key,
+                    DeniedCommand {
+                        command,
+                        receipt: receipt.clone(),
+                    },
+                );
+            }
+            ExecutionDecision::Accepted(result) => {
+                self.ledger
+                    .entry(proposal.space_id)
+                    .or_default()
+                    .push(result.event.clone());
+                if output.increment_executed_commands {
+                    self.assignments
+                        .get_mut(&key)
+                        .expect("authorization snapshot came from assignment")
+                        .executed_commands += 1;
+                }
+                self.accepted.insert(
+                    command.idempotency_key,
+                    AcceptedCommand {
+                        command,
+                        result: result.clone(),
+                    },
+                );
+            }
+        }
+        Ok(output.decision)
     }
 
     pub fn execute(&mut self, command: ConfirmedCommand) -> Result<AcceptedResult, DomainError> {
@@ -618,28 +843,6 @@ impl Engine {
                 DenialReason::CommandBudgetExhausted => DomainError::CommandBudgetExhausted,
             }),
         }
-    }
-
-    fn validate_proposal(&self, proposal: &Proposal) -> Result<(), DomainError> {
-        if proposal.amount.value() <= 0 || proposal.amount.value() > MAX_SAFE_CLP {
-            return Err(DomainError::InvalidAmount);
-        }
-        if proposal.description.trim().is_empty() {
-            return Err(DomainError::MissingDescription);
-        }
-        if matches!(proposal.kind, IntentKind::Credit | IntentKind::Payment)
-            && proposal
-                .person
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-        {
-            return Err(DomainError::MissingPerson);
-        }
-        validate_payment_method(proposal.kind, proposal.payment_method)?;
-        if proposal.risk != proposal.kind.risk() {
-            return Err(DomainError::InvalidRisk);
-        }
-        Ok(())
     }
 
     pub fn remember(
@@ -708,6 +911,37 @@ impl Engine {
 
 fn scope_key(space: SpaceId, agent: AgentAssignmentId) -> String {
     format!("{}:{}", space.0, agent.0)
+}
+
+fn current_unix_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let milliseconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    u64::try_from(milliseconds).unwrap_or(u64::MAX)
+}
+
+fn validate_proposal(proposal: &Proposal) -> Result<(), DomainError> {
+    if proposal.amount.value() <= 0 || proposal.amount.value() > MAX_SAFE_CLP {
+        return Err(DomainError::InvalidAmount);
+    }
+    if proposal.description.trim().is_empty() {
+        return Err(DomainError::MissingDescription);
+    }
+    if matches!(proposal.kind, IntentKind::Credit | IntentKind::Payment)
+        && proposal
+            .person
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(DomainError::MissingPerson);
+    }
+    validate_payment_method(proposal.kind, proposal.payment_method)?;
+    if proposal.risk != proposal.kind.risk() {
+        return Err(DomainError::InvalidRisk);
+    }
+    Ok(())
 }
 
 fn validate_payment_method(
@@ -856,6 +1090,58 @@ mod tests {
             Clp::positive(MAX_SAFE_CLP + 1),
             Err(DomainError::InvalidAmount)
         );
+    }
+
+    #[test]
+    fn pure_core_uses_only_supplied_ids_sequence_time_authorization_and_persistence() {
+        let (space, agent) = ids();
+        let command = command(sale(space, agent, 4_500));
+        let event_id = Uuid::parse_str("0195f000-0000-7000-8000-000000008001").unwrap();
+        let receipt_id = Uuid::parse_str("0195f000-0000-7000-8000-000000008002").unwrap();
+        let authorization = GrantBudgetSnapshot {
+            space_id: space,
+            agent_assignment_id: agent,
+            capabilities: HashSet::from([Capability::RecordSales]),
+            budget: Budget::new(5_000, 2).unwrap(),
+            executed_commands: 1,
+        };
+        let input = FinancialDecisionInput {
+            event_id,
+            receipt_id,
+            sequence: 41,
+            decided_at_unix_ms: 1_700_000_000_000,
+            authorization: Some(authorization.clone()),
+            persistence: FinancialPersistenceContext { prior: None },
+        };
+        let first = decide_financial(&command, &input).unwrap();
+        let second = decide_financial(&command, &input).unwrap();
+        assert_eq!(first, second);
+        let ExecutionDecision::Accepted(result) = &first.decision else {
+            panic!("expected acceptance")
+        };
+        assert_eq!(result.event.id, event_id);
+        assert_eq!(result.event.sequence, 41);
+        assert_eq!(result.receipt.id, receipt_id);
+
+        let replay = decide_financial(
+            &command,
+            &FinancialDecisionInput {
+                event_id: Uuid::now_v7(),
+                receipt_id: Uuid::now_v7(),
+                sequence: 99,
+                decided_at_unix_ms: 1_800_000_000_000,
+                authorization: None,
+                persistence: FinancialPersistenceContext {
+                    prior: Some(PriorFinancialDecision::Accepted {
+                        command: command.clone(),
+                        result: result.clone(),
+                    }),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(replay.decision, first.decision);
+        assert!(!replay.increment_executed_commands);
     }
 
     #[test]

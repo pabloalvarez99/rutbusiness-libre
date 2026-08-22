@@ -5,6 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use rutbusiness_application::{Application, ApplicationError, SnapshotPort};
 use rutbusiness_kernel::{
     AgentAssignment, AgentAssignmentId, Budget, Capability, Clp, ConfirmedCommand, ControlCommand,
     ControlReceipt, DenialReceipt, DomainError, Engine, ExecutionDecision, IntentKind, LedgerEvent,
@@ -93,11 +94,16 @@ impl DurableEngine {
     }
 
     fn execute(&mut self, command: ConfirmedCommand) -> Result<SyncAck, ApiError> {
-        // Mutate a clone first: a failed durable write cannot leave a memory-only decision.
-        let mut candidate = self.engine.clone();
-        let decision = candidate.attempt(command.clone())?;
-        persist_atomically(&self.path, &candidate).map_err(ApiError::storage)?;
-        self.engine = candidate;
+        let mut application = Application::new(
+            self.engine.clone(),
+            JsonSnapshotPort {
+                path: self.path.clone(),
+            },
+        );
+        let decision = application
+            .execute(command.clone())
+            .map_err(ApiError::application)?;
+        (self.engine, _) = application.into_parts();
         match decision {
             ExecutionDecision::Accepted(result) => Ok(SyncAck {
                 protocol_version: ACK_VERSION,
@@ -111,10 +117,16 @@ impl DurableEngine {
     }
 
     fn configure(&mut self, command: ControlCommand) -> Result<ControlAck, ApiError> {
-        let mut candidate = self.engine.clone();
-        let receipt = candidate.configure(command.clone())?;
-        persist_atomically(&self.path, &candidate).map_err(ApiError::storage)?;
-        self.engine = candidate;
+        let mut application = Application::new(
+            self.engine.clone(),
+            JsonSnapshotPort {
+                path: self.path.clone(),
+            },
+        );
+        let receipt = application
+            .configure(command.clone())
+            .map_err(ApiError::application)?;
+        (self.engine, _) = application.into_parts();
         Ok(ControlAck {
             protocol_version: CONTROL_ACK_VERSION,
             space_id: command.space_id,
@@ -160,6 +172,19 @@ impl DurableEngine {
             missing_on_client,
             unknown_to_server,
         }
+    }
+}
+
+#[derive(Debug)]
+struct JsonSnapshotPort {
+    path: PathBuf,
+}
+
+impl SnapshotPort for JsonSnapshotPort {
+    type Error = std::io::Error;
+
+    fn persist(&mut self, candidate: &Engine) -> Result<(), Self::Error> {
+        persist_atomically(&self.path, candidate)
     }
 }
 
@@ -302,16 +327,7 @@ async fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_FILE));
     let durable = DurableEngine::open(data_file).expect("open durable API state");
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/api/v1/commands", post(execute))
-        .route("/api/v1/agent-controls", post(configure_agent))
-        .route("/api/v1/spaces/{space_id}/agents", get(list_agents))
-        .route("/api/v1/spaces/{space_id}/reconciliation", post(reconcile))
-        .layer(CorsLayer::permissive())
-        .with_state(AppState {
-            engine: Arc::new(Mutex::new(durable)),
-        });
+    let app = build_router(durable);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
         .await
         .expect("bind API");
@@ -320,6 +336,19 @@ async fn main() {
         listener.local_addr().expect("local address")
     );
     axum::serve(listener, app).await.expect("serve API");
+}
+
+fn build_router(durable: DurableEngine) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/v1/commands", post(execute))
+        .route("/api/v1/agent-controls", post(configure_agent))
+        .route("/api/v1/spaces/{space_id}/agents", get(list_agents))
+        .route("/api/v1/spaces/{space_id}/reconciliation", post(reconcile))
+        .layer(CorsLayer::permissive())
+        .with_state(AppState {
+            engine: Arc::new(Mutex::new(durable)),
+        })
 }
 
 async fn health() -> Json<Health> {
@@ -387,6 +416,13 @@ struct ApiError {
 }
 
 impl ApiError {
+    fn application(error: ApplicationError<std::io::Error>) -> Self {
+        match error {
+            ApplicationError::Domain(error) => Self::from(error),
+            ApplicationError::Persistence(error) => Self::storage(error),
+        }
+    }
+
     fn storage(error: impl std::fmt::Display) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -441,7 +477,14 @@ impl IntoResponse for ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
     use rutbusiness_kernel::Proposal;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use tower::ServiceExt;
 
     fn test_path() -> PathBuf {
         std::env::temp_dir().join(format!("rutbusiness-api-test-{}.json", Uuid::now_v7()))
@@ -466,6 +509,204 @@ mod tests {
         ))
         .unwrap()
         .economic_case
+    }
+
+    #[derive(Clone, Deserialize)]
+    struct V1GoldenRequest {
+        method: String,
+        path: String,
+        body: Option<Value>,
+    }
+
+    #[derive(Clone, Deserialize)]
+    struct V1GoldenStep {
+        name: String,
+        request: Option<V1GoldenRequest>,
+        request_ref: Option<String>,
+        status: u16,
+        response: Option<Value>,
+        response_ref: Option<String>,
+        #[serde(default)]
+        restart: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct V1GoldenFixture {
+        fixture_version: String,
+        steps: Vec<V1GoldenStep>,
+    }
+
+    fn resolve_fixture_refs(value: &Value, captures: &HashMap<String, Value>) -> Value {
+        match value {
+            Value::Object(values) if values.len() == 1 && values.contains_key("$ref") => captures
+                .get(values["$ref"].as_str().expect("string fixture ref"))
+                .expect("fixture ref captured by an earlier response")
+                .clone(),
+            Value::Object(values) => Value::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| (key.clone(), resolve_fixture_refs(value, captures)))
+                    .collect(),
+            ),
+            Value::Array(values) => Value::Array(
+                values
+                    .iter()
+                    .map(|value| resolve_fixture_refs(value, captures))
+                    .collect(),
+            ),
+            _ => value.clone(),
+        }
+    }
+
+    fn assert_v1_golden(
+        expected: &Value,
+        actual: &Value,
+        captures: &mut HashMap<String, Value>,
+        path: &str,
+    ) {
+        if let Some(marker) = expected.as_object() {
+            if let Some(fragment) = marker.get("$contains") {
+                assert!(
+                    actual
+                        .as_str()
+                        .is_some_and(|value| value.contains(fragment.as_str().unwrap())),
+                    "{path}: expected {actual:?} to contain {fragment:?}"
+                );
+                return;
+            }
+            if let Some(name) = marker.get("$capture") {
+                let name = name.as_str().expect("capture name");
+                if marker.get("$type").and_then(Value::as_str) == Some("uuid") {
+                    let candidate = actual.as_str().expect("captured UUID string");
+                    assert_eq!(
+                        Uuid::parse_str(candidate).unwrap().to_string(),
+                        candidate,
+                        "{path}"
+                    );
+                }
+                if let Some(previous) = captures.get(name) {
+                    assert_eq!(actual, previous, "{path}: changed capture {name}");
+                } else {
+                    captures.insert(name.to_owned(), actual.clone());
+                }
+                return;
+            }
+            if let Some(name) = marker.get("$ref") {
+                assert_eq!(
+                    actual,
+                    captures
+                        .get(name.as_str().expect("ref name"))
+                        .expect("captured ref"),
+                    "{path}: capture reference differs"
+                );
+                return;
+            }
+            if let Some(values) = marker.get("$set") {
+                let mut actual = actual.as_array().expect("set actual array").clone();
+                let mut expected = values.as_array().expect("set fixture array").clone();
+                actual.sort_by_key(Value::to_string);
+                expected.sort_by_key(Value::to_string);
+                assert_eq!(actual, expected, "{path}: set differs");
+                return;
+            }
+            let actual = actual
+                .as_object()
+                .unwrap_or_else(|| panic!("{path}: expected object, got {actual:?}"));
+            assert_eq!(
+                actual.len(),
+                marker.len(),
+                "{path}: object fields differ: {actual:?}"
+            );
+            for (key, expected) in marker {
+                assert_v1_golden(
+                    expected,
+                    actual
+                        .get(key)
+                        .unwrap_or_else(|| panic!("{path}: missing field {key}")),
+                    captures,
+                    &format!("{path}.{key}"),
+                );
+            }
+            return;
+        }
+        if let Some(expected) = expected.as_array() {
+            let actual = actual
+                .as_array()
+                .unwrap_or_else(|| panic!("{path}: expected array"));
+            assert_eq!(actual.len(), expected.len(), "{path}: array length differs");
+            for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+                assert_v1_golden(expected, actual, captures, &format!("{path}[{index}]"));
+            }
+            return;
+        }
+        assert_eq!(actual, expected, "{path}: scalar differs");
+    }
+
+    async fn call_v1(app: &Router, request: &V1GoldenRequest) -> (u16, Value) {
+        let mut builder = Request::builder()
+            .method(request.method.as_str())
+            .uri(&request.path);
+        let body = if let Some(body) = &request.body {
+            builder = builder.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(body).unwrap())
+        } else {
+            Body::empty()
+        };
+        let response = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8(bytes.to_vec()).unwrap()));
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn frozen_v1_http_behavior_matches_the_black_box_fixture_across_restart() {
+        let fixture: V1GoldenFixture = serde_json::from_str(include_str!(
+            "../../../fixtures/contracts/v1-api-golden.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.fixture_version, "rutbusiness.v1-black-box.v1");
+        let path = test_path();
+        let mut app = build_router(DurableEngine::open(path.clone()).unwrap());
+        let mut requests = HashMap::<String, V1GoldenRequest>::new();
+        let mut responses = HashMap::<String, Value>::new();
+        let mut captures = HashMap::<String, Value>::new();
+
+        for step in fixture.steps {
+            if step.restart {
+                app = build_router(DurableEngine::open(path.clone()).unwrap());
+            }
+            let mut request = step.request.clone().unwrap_or_else(|| {
+                requests
+                    .get(step.request_ref.as_deref().expect("request or request_ref"))
+                    .expect("request_ref names an earlier step")
+                    .clone()
+            });
+            if let Some(body) = &request.body {
+                request.body = Some(resolve_fixture_refs(body, &captures));
+            }
+            let expected = step.response.clone().unwrap_or_else(|| {
+                responses
+                    .get(
+                        step.response_ref
+                            .as_deref()
+                            .expect("response or response_ref"),
+                    )
+                    .expect("response_ref names an earlier step")
+                    .clone()
+            });
+            let (status, actual) = call_v1(&app, &request).await;
+            assert_eq!(status, step.status, "{}: body {actual:?}", step.name);
+            assert_v1_golden(&expected, &actual, &mut captures, &step.name);
+            requests.insert(step.name.clone(), request);
+            responses.insert(step.name, expected);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     fn control_command(

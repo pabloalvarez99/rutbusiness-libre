@@ -1,0 +1,83 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RutBusiness v2 contract foundation",
+    "version": "2.0.0-foundation",
+    "description": "Approved wire-contract foundation only. No /api/v2 route is activated or network deployment implied by this document.",
+    "x-contract-foundation-only": true
+  },
+  "paths": {
+    "/api/v2/commands": {
+      "post": {
+        "operationId": "submitCommandV2",
+        "summary": "Future strict command boundary (not implemented)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/CommandV2" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durably accepted",
+            "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/AckV2" } } }
+          },
+          "4XX": {
+            "description": "Typed closed failure",
+            "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ErrorV2" } } }
+          },
+          "5XX": {
+            "description": "Typed retryable or terminal server failure",
+            "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ErrorV2" } } }
+          }
+        }
+      }
+    },
+    "/api/v2/spaces/{space_id}/changes": {
+      "get": {
+        "operationId": "listChangesV2",
+        "summary": "Future ordered change page (not implemented)",
+        "parameters": [
+          { "name": "space_id", "in": "path", "required": true, "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/Uuid" } },
+          { "name": "after", "in": "query", "required": false, "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/U64Decimal" } }
+        ],
+        "responses": {
+          "200": { "description": "Strict ordered page", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ChangePageV2" } } } },
+          "4XX": { "description": "Typed failure", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ErrorV2" } } } }
+        }
+      }
+    },
+    "/api/v2/spaces/{space_id}/reconciliation": {
+      "post": {
+        "operationId": "reconcileV2",
+        "summary": "Future read-only reconciliation (not implemented)",
+        "parameters": [
+          { "name": "space_id", "in": "path", "required": true, "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/Uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ReconciliationRequestV2" } } }
+        },
+        "responses": {
+          "200": { "description": "Comparison only; never merge authority", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ReconciliationV2" } } } },
+          "4XX": { "description": "Typed failure", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ErrorV2" } } } }
+        }
+      }
+    },
+    "/api/v2/exports/{export_id}/manifest": {
+      "get": {
+        "operationId": "getExportManifestV2",
+        "summary": "Future portable export manifest (not implemented)",
+        "parameters": [
+          { "name": "export_id", "in": "path", "required": true, "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/Uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Digest-bound export inventory", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ExportManifestV2" } } } },
+          "4XX": { "description": "Typed failure", "content": { "application/json": { "schema": { "$ref": "./schema/contracts.v2.schema.json#/$defs/ErrorV2" } } } }
+        }
+      }
+    }
+  }
+}

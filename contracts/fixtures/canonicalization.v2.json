@@ -1,0 +1,917 @@
+{
+  "protocol": "rutbusiness.command.v2",
+  "canonicalization": "rutbusiness.canonical-json.v1",
+  "cases": [
+    {
+      "name": "baseline",
+      "valid": true,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": "{\"binding\":{\"agent_assignment_id\":\"0195f000-0000-7000-8000-000000001004\",\"authorization\":{\"budget\":{\"executed_commands\":\"4\",\"max_command_clp\":\"500000\",\"max_commands\":\"100\"},\"capability\":\"record_sales\",\"grant_id\":\"0195f000-0000-7000-8000-000000001005\",\"grant_version\":\"7\"},\"operation\":{\"amount_clp\":\"4500\",\"description\":\"Venta de tomates\",\"kind\":\"sale\",\"payment_method\":\"efectivo\",\"person\":null,\"proposal_id\":\"0195f000-0000-7000-8000-000000001006\",\"type\":\"record_financial\"},\"space_id\":\"0195f000-0000-7000-8000-000000001003\"},\"canonicalization\":\"rutbusiness.canonical-json.v1\",\"command_id\":\"0195f000-0000-7000-8000-000000001001\",\"confirmation\":{\"review_id\":\"0195f000-0000-7000-8000-000000001007\",\"reviewed_at\":\"2026-02-03T14:05:06.007Z\"},\"idempotency_key\":\"0195f000-0000-7000-8000-000000001002\",\"protocol_version\":\"rutbusiness.command.v2\"}",
+      "digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+    },
+    {
+      "name": "unicode-nfc-and-supplementary-scalars",
+      "valid": true,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001011",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001012",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001013",
+            "kind": "sale",
+            "description": "Café ☕ — venta de piñón 👩🏽‍🌾",
+            "amount_clp": "4500",
+            "person": "Zoë Ñanculef",
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001014",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:11000d9bb6aaa8538890e849d90a8bb595f52c1b93d1c7104aa59bd3d4ebb0e0"
+      },
+      "canonical": "{\"binding\":{\"agent_assignment_id\":\"0195f000-0000-7000-8000-000000001004\",\"authorization\":{\"budget\":{\"executed_commands\":\"4\",\"max_command_clp\":\"500000\",\"max_commands\":\"100\"},\"capability\":\"record_sales\",\"grant_id\":\"0195f000-0000-7000-8000-000000001005\",\"grant_version\":\"7\"},\"operation\":{\"amount_clp\":\"4500\",\"description\":\"Café ☕ — venta de piñón 👩🏽‍🌾\",\"kind\":\"sale\",\"payment_method\":\"efectivo\",\"person\":\"Zoë Ñanculef\",\"proposal_id\":\"0195f000-0000-7000-8000-000000001013\",\"type\":\"record_financial\"},\"space_id\":\"0195f000-0000-7000-8000-000000001003\"},\"canonicalization\":\"rutbusiness.canonical-json.v1\",\"command_id\":\"0195f000-0000-7000-8000-000000001011\",\"confirmation\":{\"review_id\":\"0195f000-0000-7000-8000-000000001014\",\"reviewed_at\":\"2026-02-03T14:05:06.007Z\"},\"idempotency_key\":\"0195f000-0000-7000-8000-000000001012\",\"protocol_version\":\"rutbusiness.command.v2\"}",
+      "digest": "sha256:11000d9bb6aaa8538890e849d90a8bb595f52c1b93d1c7104aa59bd3d4ebb0e0"
+    },
+    {
+      "name": "clp-and-u64-maximum-boundaries",
+      "valid": true,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001021",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001022",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "18446744073709551615",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "9007199254740991",
+              "max_commands": "18446744073709551615",
+              "executed_commands": "18446744073709551614"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001023",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "9007199254740991",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001024",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:86af2713976dc409446356a47438726c753ebfe8424adbae410ff0d32b6ac41f"
+      },
+      "canonical": "{\"binding\":{\"agent_assignment_id\":\"0195f000-0000-7000-8000-000000001004\",\"authorization\":{\"budget\":{\"executed_commands\":\"18446744073709551614\",\"max_command_clp\":\"9007199254740991\",\"max_commands\":\"18446744073709551615\"},\"capability\":\"record_sales\",\"grant_id\":\"0195f000-0000-7000-8000-000000001005\",\"grant_version\":\"18446744073709551615\"},\"operation\":{\"amount_clp\":\"9007199254740991\",\"description\":\"Venta de tomates\",\"kind\":\"sale\",\"payment_method\":\"efectivo\",\"person\":null,\"proposal_id\":\"0195f000-0000-7000-8000-000000001023\",\"type\":\"record_financial\"},\"space_id\":\"0195f000-0000-7000-8000-000000001003\"},\"canonicalization\":\"rutbusiness.canonical-json.v1\",\"command_id\":\"0195f000-0000-7000-8000-000000001021\",\"confirmation\":{\"review_id\":\"0195f000-0000-7000-8000-000000001024\",\"reviewed_at\":\"2026-02-03T14:05:06.007Z\"},\"idempotency_key\":\"0195f000-0000-7000-8000-000000001022\",\"protocol_version\":\"rutbusiness.command.v2\"}",
+      "digest": "sha256:86af2713976dc409446356a47438726c753ebfe8424adbae410ff0d32b6ac41f"
+    },
+    {
+      "name": "credit-null-payment-and-minimum-clp",
+      "valid": true,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001031",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001032",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_credit",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001033",
+            "kind": "credit",
+            "description": "Venta de tomates",
+            "amount_clp": "1",
+            "person": "José",
+            "payment_method": null
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001034",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:733a77a64aed70f3d5c77a9b80792ee41becfb81e09f447cf32829a1434e2627"
+      },
+      "canonical": "{\"binding\":{\"agent_assignment_id\":\"0195f000-0000-7000-8000-000000001004\",\"authorization\":{\"budget\":{\"executed_commands\":\"4\",\"max_command_clp\":\"500000\",\"max_commands\":\"100\"},\"capability\":\"record_credit\",\"grant_id\":\"0195f000-0000-7000-8000-000000001005\",\"grant_version\":\"7\"},\"operation\":{\"amount_clp\":\"1\",\"description\":\"Venta de tomates\",\"kind\":\"credit\",\"payment_method\":null,\"person\":\"José\",\"proposal_id\":\"0195f000-0000-7000-8000-000000001033\",\"type\":\"record_financial\"},\"space_id\":\"0195f000-0000-7000-8000-000000001003\"},\"canonicalization\":\"rutbusiness.canonical-json.v1\",\"command_id\":\"0195f000-0000-7000-8000-000000001031\",\"confirmation\":{\"review_id\":\"0195f000-0000-7000-8000-000000001034\",\"reviewed_at\":\"2026-02-03T14:05:06.007Z\"},\"idempotency_key\":\"0195f000-0000-7000-8000-000000001032\",\"protocol_version\":\"rutbusiness.command.v2\"}",
+      "digest": "sha256:733a77a64aed70f3d5c77a9b80792ee41becfb81e09f447cf32829a1434e2627"
+    },
+    {
+      "name": "digest-mismatch",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "unknown-command-field",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c",
+        "surprise": true
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "unknown-protocol-version",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v3",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "server-confirmer-injected-by-client",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c",
+        "confirmed_by": "0195f000-0000-7000-8000-000000009999"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "money-is-json-number",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": 4500,
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "money-leading-zero",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "04500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "money-over-safe-clp",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "9007199254740992",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "9007199254740992",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "money-decimal-point",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500.0",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "nfd-unicode-description",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Café",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "uppercase-uuid",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195F000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "sale-with-null-payment",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": null
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "credit-capability-mismatch",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "credit",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": "Ana",
+            "payment_method": null
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "budget-exhausted",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "100"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "unknown-economic-field",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo",
+            "tax": "19"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    },
+    {
+      "name": "u64-over-boundary",
+      "valid": false,
+      "command": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "18446744073709551616",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "canonical": null,
+      "digest": null
+    }
+  ],
+  "idempotency_changes": [
+    {
+      "name": "same-key-changed-amount",
+      "original": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "changed": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4501",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:e76aad5048e97d05e3282699c8692af399ae9cd8ba86242932b218a1facb7544"
+      },
+      "original_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c",
+      "changed_digest": "sha256:e76aad5048e97d05e3282699c8692af399ae9cd8ba86242932b218a1facb7544"
+    },
+    {
+      "name": "same-key-changed-payment-method",
+      "original": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "efectivo"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c"
+      },
+      "changed": {
+        "protocol_version": "rutbusiness.command.v2",
+        "canonicalization": "rutbusiness.canonical-json.v1",
+        "command_id": "0195f000-0000-7000-8000-000000001001",
+        "idempotency_key": "0195f000-0000-7000-8000-000000001002",
+        "binding": {
+          "space_id": "0195f000-0000-7000-8000-000000001003",
+          "agent_assignment_id": "0195f000-0000-7000-8000-000000001004",
+          "authorization": {
+            "grant_id": "0195f000-0000-7000-8000-000000001005",
+            "grant_version": "7",
+            "capability": "record_sales",
+            "budget": {
+              "max_command_clp": "500000",
+              "max_commands": "100",
+              "executed_commands": "4"
+            }
+          },
+          "operation": {
+            "type": "record_financial",
+            "proposal_id": "0195f000-0000-7000-8000-000000001006",
+            "kind": "sale",
+            "description": "Venta de tomates",
+            "amount_clp": "4500",
+            "person": null,
+            "payment_method": "transferencia"
+          }
+        },
+        "confirmation": {
+          "review_id": "0195f000-0000-7000-8000-000000001007",
+          "reviewed_at": "2026-02-03T14:05:06.007Z"
+        },
+        "command_digest": "sha256:62b1dc640068fec2f17e6a04b2bd57500fb1e8df0e43f0b4e3ae2b4ba9667fe5"
+      },
+      "original_digest": "sha256:cbf4211d328f2b4904098553f31bb0be0317f7f5c3155221bba5bc3d02ae496c",
+      "changed_digest": "sha256:62b1dc640068fec2f17e6a04b2bd57500fb1e8df0e43f0b4e3ae2b4ba9667fe5"
+    }
+  ]
+}
