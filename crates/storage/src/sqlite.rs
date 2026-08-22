@@ -1,7 +1,8 @@
 use crate::{
-    AuthenticatedContext, ConsumerAck, DecisionMetadata, DurableGrant, PersistenceError,
-    PersistencePort, ScopeSeed, capability_text, decide_ack, kind_text, page_from_acks,
-    parse_capability, parse_stored_ack, parse_stored_receipt, parse_u64, payment_text, preflight,
+    AuthenticatedContext, ConformanceFault, ConformanceFaultPoint, ConsumerAck, DecisionMetadata,
+    DurableGrant, PersistenceError, PersistencePort, ScopeSeed, capability_text, decide_ack,
+    kind_text, page_from_acks, parse_capability, parse_stored_ack, parse_stored_receipt, parse_u64,
+    payment_text, preflight,
 };
 use rutbusiness_contracts::{AckV2, ChangePageV2, CommandV2, ExportManifestV2, ReceiptV2};
 use sqlx::{
@@ -14,6 +15,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct SqliteAdapter {
     pub(crate) pool: SqlitePool,
+    pub(crate) conformance_fault: Option<ConformanceFault>,
 }
 
 impl SqliteAdapter {
@@ -40,7 +42,24 @@ impl SqliteAdapter {
         sqlx::raw_sql(include_str!("../migrations/sqlite/0001_persistence.sql"))
             .execute(&pool)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            conformance_fault: None,
+        })
+    }
+
+    /// Installs a one-shot deterministic fault for a conformance scenario.
+    /// Normal application construction never calls this method.
+    pub fn with_conformance_fault(mut self, fault: ConformanceFault) -> Self {
+        self.conformance_fault = Some(fault);
+        self
+    }
+
+    pub(crate) fn checkpoint(&self, point: ConformanceFaultPoint) -> Result<(), PersistenceError> {
+        if let Some(fault) = &self.conformance_fault {
+            fault.check(point)?;
+        }
+        Ok(())
     }
 
     /// Local-only provisioning. PostgreSQL deliberately separates this owner
@@ -180,7 +199,9 @@ impl PersistencePort for SqliteAdapter {
         .ok_or(PersistenceError::AuthorizationBinding)?;
         let sequence = u64::try_from(sequence_row.try_get::<i64, _>("sequence")?)
             .map_err(|_| PersistenceError::StorageBoundary)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeDomainDecision)?;
         let ack = decide_ack(context, command, &metadata, sequence, &grant)?;
+        self.checkpoint(ConformanceFaultPoint::AfterDomainDecision)?;
         let operation = &command.binding.operation;
         let authorization = &command.binding.authorization;
         let command_json = serde_json::to_string(command)
@@ -192,6 +213,7 @@ impl PersistencePort for SqliteAdapter {
         let sequence_i64 =
             i64::try_from(sequence).map_err(|_| PersistenceError::StorageBoundary)?;
 
+        self.checkpoint(ConformanceFaultPoint::BeforeIdempotencyRecord)?;
         sqlx::query(
             "INSERT INTO commands(space_id, agent_assignment_id, command_id, idempotency_key,
               command_digest, grant_id, grant_version, review_id, reviewed_at, command_json, status, created_at)
@@ -210,6 +232,7 @@ impl PersistencePort for SqliteAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterIdempotencyRecord)?;
         sqlx::query(
             "UPDATE grants SET executed_commands=?, updated_at=?
              WHERE space_id=? AND agent_assignment_id=? AND active=1 AND executed_commands=?",
@@ -221,6 +244,7 @@ impl PersistencePort for SqliteAdapter {
         .bind(grant.executed_commands.to_string())
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::BeforeEconomicEvent)?;
         sqlx::query(
             "INSERT INTO economic_events(space_id, agent_assignment_id, event_id, sequence,
               command_id, idempotency_key, command_digest, proposal_id, grant_id, grant_version,
@@ -260,6 +284,7 @@ impl PersistencePort for SqliteAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterEconomicEvent)?;
         sqlx::query(
             "INSERT INTO receipts(space_id, agent_assignment_id, receipt_id, event_id, sequence,
               command_id, command_digest, receipt_json, recorded_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -275,6 +300,7 @@ impl PersistencePort for SqliteAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::BeforeCommandAck)?;
         sqlx::query(
             "INSERT INTO command_acks(space_id, agent_assignment_id, command_id, idempotency_key,
               command_digest, sequence, ack_json, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
@@ -289,6 +315,8 @@ impl PersistencePort for SqliteAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterCommandAck)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeChangeFeed)?;
         sqlx::query(
             "INSERT INTO change_feed(space_id, agent_assignment_id, sequence, change_type,
               event_id, receipt_id, command_id, created_at)
@@ -303,7 +331,10 @@ impl PersistencePort for SqliteAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterChangeFeed)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeTransactionCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterTransactionCommit)?;
         Ok(ack)
     }
 
@@ -372,6 +403,7 @@ impl PersistencePort for SqliteAdapter {
         if exists != 1 {
             return Err(PersistenceError::NotFound);
         }
+        self.checkpoint(ConformanceFaultPoint::BeforeConsumerAck)?;
         sqlx::query(
             "INSERT INTO consumer_acks(space_id, agent_assignment_id, consumer_id, last_sequence, acknowledged_at)
              VALUES(?, ?, ?, ?, ?) ON CONFLICT(space_id, agent_assignment_id, consumer_id)
@@ -384,7 +416,10 @@ impl PersistencePort for SqliteAdapter {
         .bind(acknowledged_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterConsumerAck)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeConsumerAckCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterConsumerAckCommit)?;
         Ok(ConsumerAck {
             consumer_id,
             last_sequence: sequence,

@@ -2,9 +2,16 @@
 
 mod support;
 
-use rutbusiness_storage::{AuthenticatedContext, PostgresAdapter, PostgresAdmin};
+use rutbusiness_storage::{
+    AuthenticatedContext, CONSUMER_ACK_FAULT_POINTS, ConformanceFault, ECONOMIC_FAULT_POINTS,
+    PersistencePort, PostgresAdapter, PostgresAdmin,
+};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use support::{CorpusFixture, RECORDED_AT, run_conformance, uuid};
+use support::{
+    CorpusFixture, RECORDED_AT, command, metadata, run_concurrent_scope_conformance,
+    run_conformance, run_consumer_ack_fault_recovery, run_economic_fault_recovery, seed_enabled,
+    uuid,
+};
 
 const ADMIN_ENV: &str = "RUTBUSINESS_POSTGRES_ADMIN_URL";
 const RUNTIME_ENV: &str = "RUTBUSINESS_POSTGRES_URL";
@@ -86,14 +93,29 @@ async fn postgres_runs_shared_corpus_and_forced_rls_negative_probes() {
     no_context.commit().await.unwrap();
 
     let mut actor_a = scoped(&runtime_pool, fixture.context_a).await;
-    let own_events: i64 = sqlx::query_scalar("SELECT count(*) FROM rutbusiness.economic_events")
-        .fetch_one(&mut *actor_a)
-        .await
-        .unwrap();
-    assert_eq!(
-        own_events, 2,
-        "unfiltered read must still expose only the exact actor scope"
-    );
+    let expected_unfiltered_counts = [
+        ("spaces", 1_i64),
+        ("agent_assignments", 1),
+        ("grants", 1),
+        ("space_sequences", 1),
+        ("commands", 2),
+        ("economic_events", 2),
+        ("receipts", 2),
+        ("command_acks", 2),
+        ("change_feed", 2),
+        ("consumer_acks", 1),
+        ("exports", 1),
+    ];
+    for (table, expected) in expected_unfiltered_counts {
+        let visible: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM rutbusiness.{table}"))
+            .fetch_one(&mut *actor_a)
+            .await
+            .unwrap();
+        assert_eq!(
+            visible, expected,
+            "unfiltered {table} read disclosed another space or agent"
+        );
+    }
     let cross_agent_update = sqlx::query(
         "UPDATE rutbusiness.grants SET executed_commands=executed_commands
          WHERE agent_assignment_id=$1",
@@ -156,6 +178,95 @@ async fn postgres_runs_shared_corpus_and_forced_rls_negative_probes() {
     );
 
     runtime_pool.close().await;
+
+    for (index, expected_point) in ECONOMIC_FAULT_POINTS.iter().copied().enumerate() {
+        let seed = 3_600 + index as u64;
+        if !seed_enabled(seed) {
+            continue;
+        }
+        let fault = ConformanceFault::replay(seed, ECONOMIC_FAULT_POINTS);
+        assert_eq!(fault.point(), expected_point);
+        admin.reset_for_conformance().await.unwrap();
+        admin.provision_scope(&fixture.seed_a).await.unwrap();
+        let faulted = PostgresAdapter::connect(&runtime_url)
+            .await
+            .unwrap()
+            .with_conformance_fault(fault.clone());
+        let reopen_url = runtime_url.clone();
+        run_economic_fault_recovery(faulted, &fixture, &fault, move || async move {
+            PostgresAdapter::connect(&reopen_url).await.unwrap()
+        })
+        .await;
+    }
+
+    for (index, expected_point) in CONSUMER_ACK_FAULT_POINTS.iter().copied().enumerate() {
+        let seed = 4_000 + index as u64;
+        if !seed_enabled(seed) {
+            continue;
+        }
+        let fault = ConformanceFault::replay(seed, CONSUMER_ACK_FAULT_POINTS);
+        assert_eq!(fault.point(), expected_point);
+        admin.reset_for_conformance().await.unwrap();
+        admin.provision_scope(&fixture.seed_a).await.unwrap();
+        let setup = PostgresAdapter::connect(&runtime_url).await.unwrap();
+        setup
+            .apply(
+                fixture.context_a,
+                &command(&fixture.seed_a, 0, 60, "Primera para ACK"),
+                metadata(60),
+            )
+            .await
+            .unwrap();
+        setup
+            .apply(
+                fixture.context_a,
+                &command(&fixture.seed_a, 1, 61, "Segunda para ACK"),
+                metadata(61),
+            )
+            .await
+            .unwrap();
+        setup
+            .acknowledge(fixture.context_a, uuid(760), 1, RECORDED_AT)
+            .await
+            .unwrap();
+        setup.close().await;
+        let faulted = PostgresAdapter::connect(&runtime_url)
+            .await
+            .unwrap()
+            .with_conformance_fault(fault.clone());
+        let reopen_url = runtime_url.clone();
+        run_consumer_ack_fault_recovery(faulted, &fixture, &fault, move || async move {
+            PostgresAdapter::connect(&reopen_url).await.unwrap()
+        })
+        .await;
+    }
+
+    admin.reset_for_conformance().await.unwrap();
+    for seed in fixture.seeds() {
+        admin.provision_scope(seed).await.unwrap();
+    }
+    let concurrent = PostgresAdapter::connect(&runtime_url).await.unwrap();
+    run_concurrent_scope_conformance(concurrent.clone(), &fixture).await;
+    concurrent.close().await;
+
+    if seed_enabled(4_500) {
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            PostgresAdapter::connect("postgres://nobody:invalid@127.0.0.1:9/rutbusiness"),
+        )
+        .await;
+        assert!(
+            !matches!(refused, Ok(Ok(_))),
+            "connection failure must not be reported as a connection"
+        );
+        let trace = if refused.is_err() {
+            "ConnectionDeadline"
+        } else {
+            "ConnectionRefused"
+        };
+        eprintln!("conformance seed=4500 trace={trace}");
+    }
+
     admin_pool.close().await;
     admin.close().await;
 }

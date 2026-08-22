@@ -90,6 +90,8 @@ El test SQLite exporta montos hasta `9007199254740991`, Unicode NFC, los tres me
 
 El gate PostgreSQL ejecuta el mismo drill: exporta PostgreSQL, restaura PostgreSQL y SQLite desde el único corpus, compara digests y repite las pruebas de idempotencia/reconciliación. Después corre sus probes `FORCE RLS`; no se puede afirmar soporte PostgreSQL omitiendo el contenedor.
 
+La matriz de interrupción falla determinísticamente antes y después de publicar el nombre final del bundle y antes/después del commit de restore. Antes del límite no queda output ni fila parcial; después, una reapertura valida el bundle/corpus completo aunque la llamada original haya devuelto error. Los seeds y comandos de replay están en [`conformance.md`](conformance.md).
+
 ## Compatibilidad y rollback
 
 - Reader actual: solo bundle v2 + contrato command v2 + persistence schema v1.

@@ -18,6 +18,10 @@ type SchedulerOptions = {
   ownerId?: string;
   leaseMs?: number;
   now?: () => number;
+  /** Finite guard for requests continually arriving during a failing drain. */
+  maxPasses?: number;
+  retryDelayMs?: (failedPasses: number) => number;
+  sleep?: (delayMs: number) => Promise<void>;
 };
 
 /**
@@ -36,6 +40,9 @@ export class SyncDrainScheduler {
   readonly #leaseMs: number;
   readonly #now: () => number;
   readonly #runPass: SchedulerOptions["runPass"];
+  readonly #maxPasses: number;
+  readonly #retryDelayMs: (failedPasses: number) => number;
+  readonly #sleep: (delayMs: number) => Promise<void>;
   #running: Promise<void> | null = null;
   #rerunRequested = false;
 
@@ -45,6 +52,12 @@ export class SyncDrainScheduler {
     this.#leaseMs = options.leaseMs ?? 60_000;
     this.#now = options.now ?? Date.now;
     this.#runPass = options.runPass;
+    this.#maxPasses = options.maxPasses ?? 8;
+    if (!Number.isSafeInteger(this.#maxPasses) || this.#maxPasses < 1) {
+      throw new Error("maxPasses debe ser un entero positivo");
+    }
+    this.#retryDelayMs = options.retryDelayMs ?? ((failedPasses) => Math.min(250 * (2 ** (failedPasses - 1)), 4_000));
+    this.#sleep = options.sleep ?? ((delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)));
   }
 
   request(): Promise<void> {
@@ -62,6 +75,7 @@ export class SyncDrainScheduler {
   }
 
   async #run(): Promise<void> {
+    let passes = 0;
     while (this.#rerunRequested) {
       this.#rerunRequested = false;
       const lease = await requestDrainLease(
@@ -78,8 +92,14 @@ export class SyncDrainScheduler {
         let durableRerun = false;
         do {
           durableRerun = false;
+          if (passes >= this.#maxPasses) {
+            await abandonDrainLease(lease);
+            this.#rerunRequested = false;
+            throw new Error(`La sincronización alcanzó el límite finito de ${this.#maxPasses} pasadas`);
+          }
           const renewed = await renewDrainLease(lease, this.#leaseMs, this.#now());
           if (!renewed) return;
+          passes += 1;
           await this.#runPass({
             lease,
             renew: () => renewDrainLease(lease, this.#leaseMs, this.#now()),
@@ -93,10 +113,18 @@ export class SyncDrainScheduler {
         } while (durableRerun);
       } catch (error) {
         const pending = await abandonDrainLease(lease);
-        if (pending || this.#rerunRequested) {
+        if ((pending || this.#rerunRequested) && passes < this.#maxPasses) {
           this.#rerunRequested = true;
+          const delayMs = this.#retryDelayMs(passes);
+          if (!Number.isFinite(delayMs) || delayMs < 0) {
+            this.#rerunRequested = false;
+            throw new Error("El backoff de sincronización debe ser finito y no negativo");
+          }
+          await this.#sleep(delayMs);
           continue;
         }
+        // Prevent finally() from silently starting an unbounded continuation.
+        this.#rerunRequested = false;
         throw error;
       }
     }

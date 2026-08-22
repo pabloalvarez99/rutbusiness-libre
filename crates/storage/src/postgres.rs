@@ -1,7 +1,8 @@
 use crate::{
-    AuthenticatedContext, ConsumerAck, DecisionMetadata, DurableGrant, PersistenceError,
-    PersistencePort, ScopeSeed, capability_text, decide_ack, kind_text, page_from_acks,
-    parse_capability, parse_stored_ack, parse_stored_receipt, parse_u64, payment_text, preflight,
+    AuthenticatedContext, ConformanceFault, ConformanceFaultPoint, ConsumerAck, DecisionMetadata,
+    DurableGrant, PersistenceError, PersistencePort, ScopeSeed, capability_text, decide_ack,
+    kind_text, page_from_acks, parse_capability, parse_stored_ack, parse_stored_receipt, parse_u64,
+    payment_text, preflight,
 };
 use rutbusiness_contracts::{AckV2, ChangePageV2, CommandV2, ExportManifestV2, ReceiptV2};
 use serde_json::Value;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct PostgresAdapter {
     pool: PgPool,
+    conformance_fault: Option<ConformanceFault>,
 }
 
 impl PostgresAdapter {
@@ -45,7 +47,24 @@ impl PostgresAdapter {
             })
             .connect_with(options)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            conformance_fault: None,
+        })
+    }
+
+    /// Installs a one-shot deterministic fault for a conformance scenario.
+    /// Normal application construction never calls this method.
+    pub fn with_conformance_fault(mut self, fault: ConformanceFault) -> Self {
+        self.conformance_fault = Some(fault);
+        self
+    }
+
+    fn checkpoint(&self, point: ConformanceFaultPoint) -> Result<(), PersistenceError> {
+        if let Some(fault) = &self.conformance_fault {
+            fault.check(point)?;
+        }
+        Ok(())
     }
 
     pub async fn close(&self) {
@@ -79,6 +98,7 @@ impl PostgresAdapter {
 #[derive(Debug, Clone)]
 pub struct PostgresAdmin {
     pub(crate) pool: PgPool,
+    pub(crate) conformance_fault: Option<ConformanceFault>,
 }
 
 impl PostgresAdmin {
@@ -91,7 +111,23 @@ impl PostgresAdmin {
             .idle_timeout(Duration::from_secs(30))
             .connect_with(options)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            conformance_fault: None,
+        })
+    }
+
+    /// Installs a one-shot deterministic restore fault for conformance drills.
+    pub fn with_conformance_fault(mut self, fault: ConformanceFault) -> Self {
+        self.conformance_fault = Some(fault);
+        self
+    }
+
+    pub(crate) fn checkpoint(&self, point: ConformanceFaultPoint) -> Result<(), PersistenceError> {
+        if let Some(fault) = &self.conformance_fault {
+            fault.check(point)?;
+        }
+        Ok(())
     }
 
     pub async fn migrate(&self) -> Result<(), PersistenceError> {
@@ -175,7 +211,8 @@ impl PostgresAdmin {
         Ok(())
     }
 
-    #[cfg(feature = "postgres-tests")]
+    /// Destructive test/report helper. Callers must target an explicitly
+    /// disposable database; production activation never invokes it.
     pub async fn reset_for_conformance(&self) -> Result<(), PersistenceError> {
         sqlx::raw_sql("TRUNCATE TABLE rutbusiness.spaces CASCADE;")
             .execute(&self.pool)
@@ -260,7 +297,9 @@ impl PersistencePort for PostgresAdapter {
         .ok_or(PersistenceError::AuthorizationBinding)?;
         let sequence = u64::try_from(sequence_row.try_get::<i64, _>("sequence")?)
             .map_err(|_| PersistenceError::StorageBoundary)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeDomainDecision)?;
         let ack = decide_ack(context, command, &metadata, sequence, &grant)?;
+        self.checkpoint(ConformanceFaultPoint::AfterDomainDecision)?;
         let operation = &command.binding.operation;
         let authorization = &command.binding.authorization;
         let command_json = serde_json::to_value(command)
@@ -282,6 +321,7 @@ impl PersistencePort for PostgresAdapter {
         let review_id = Uuid::parse_str(&command.confirmation.review_id)
             .map_err(|_| PersistenceError::Contract("review UUID".to_owned()))?;
 
+        self.checkpoint(ConformanceFaultPoint::BeforeIdempotencyRecord)?;
         sqlx::query(
             "INSERT INTO rutbusiness.commands(space_id, agent_assignment_id, command_id, idempotency_key,
               command_digest, grant_id, grant_version, review_id, reviewed_at, command_json, status, created_at)
@@ -301,6 +341,7 @@ impl PersistencePort for PostgresAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterIdempotencyRecord)?;
         let updated = sqlx::query(
             "UPDATE rutbusiness.grants SET executed_commands=executed_commands+1,
               updated_at=$1::timestamptz WHERE active=true AND executed_commands=$2::numeric",
@@ -312,6 +353,7 @@ impl PersistencePort for PostgresAdapter {
         if updated.rows_affected() != 1 {
             return Err(PersistenceError::AuthorizationBinding);
         }
+        self.checkpoint(ConformanceFaultPoint::BeforeEconomicEvent)?;
         sqlx::query(
             "INSERT INTO rutbusiness.economic_events(space_id, agent_assignment_id, event_id, sequence,
               command_id, idempotency_key, command_digest, proposal_id, grant_id, grant_version,
@@ -348,6 +390,7 @@ impl PersistencePort for PostgresAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterEconomicEvent)?;
         sqlx::query(
             "INSERT INTO rutbusiness.receipts(space_id, agent_assignment_id, receipt_id, event_id,
               sequence, command_id, command_digest, receipt_json, recorded_at)
@@ -364,6 +407,7 @@ impl PersistencePort for PostgresAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::BeforeCommandAck)?;
         sqlx::query(
             "INSERT INTO rutbusiness.command_acks(space_id, agent_assignment_id, command_id,
               idempotency_key, command_digest, sequence, ack_json, created_at)
@@ -379,6 +423,8 @@ impl PersistencePort for PostgresAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterCommandAck)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeChangeFeed)?;
         sqlx::query(
             "INSERT INTO rutbusiness.change_feed(space_id, agent_assignment_id, sequence,
               change_type, event_id, receipt_id, command_id, created_at)
@@ -393,7 +439,10 @@ impl PersistencePort for PostgresAdapter {
         .bind(&metadata.recorded_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterChangeFeed)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeTransactionCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterTransactionCommit)?;
         Ok(ack)
     }
 
@@ -455,6 +504,7 @@ impl PersistencePort for PostgresAdapter {
         if exists != 1 {
             return Err(PersistenceError::NotFound);
         }
+        self.checkpoint(ConformanceFaultPoint::BeforeConsumerAck)?;
         sqlx::query(
             "INSERT INTO rutbusiness.consumer_acks(space_id, agent_assignment_id, consumer_id,
               last_sequence, acknowledged_at) VALUES($1,$2,$3,$4,$5::timestamptz)
@@ -468,7 +518,10 @@ impl PersistencePort for PostgresAdapter {
         .bind(acknowledged_at)
         .execute(&mut *tx)
         .await?;
+        self.checkpoint(ConformanceFaultPoint::AfterConsumerAck)?;
+        self.checkpoint(ConformanceFaultPoint::BeforeConsumerAckCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterConsumerAckCommit)?;
         Ok(ConsumerAck {
             consumer_id,
             last_sequence: sequence,

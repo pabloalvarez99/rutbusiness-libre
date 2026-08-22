@@ -53,10 +53,17 @@ cargo test --workspace
 # Gate separado, destructivo solo sobre su contenedor efímero:
 # incluye RLS y drill PostgreSQL → PostgreSQL/SQLite.
 ./scripts/test-postgres.sh
+
+# Tier reducido y gate completo reproducibles (máximo 8 workers):
+npm run conformance:local
+npm run conformance:full
 ```
+
+`conformance:local` declara explícitamente que no verifica PostgreSQL. `conformance:full` ejecuta web/Rust independientes en paralelo y luego, sin competir por memoria, el contenedor PostgreSQL/RLS obligatorio y los reportes de escala SQLite/PostgreSQL; una base ausente es fallo, no skip. Seeds, replay, escalas, métricas y envelopes generosos: [`docs/conformance.md`](docs/conformance.md).
 
 `npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo. El crate de storage ejecuta siempre corpus y restore drill SQLite; `./scripts/test-postgres.sh` repite con PostgreSQL 17 efímero, compara el corpus lógico entre motores y ejecuta las pruebas negativas de roles/`FORCE RLS`. No se considera verificado PostgreSQL si se omite ese comando.
 
+- Fallas reproducibles, concurrencia, tiers y reporte de escala: [`docs/conformance.md`](docs/conformance.md).
 - Operación, formato, comandos, compatibilidad y rollback de export/restore: [`docs/backup-restore.md`](docs/backup-restore.md).
 - Activación, roles, migración, límites, prueba y rollback PostgreSQL: [`docs/postgresql.md`](docs/postgresql.md).
 

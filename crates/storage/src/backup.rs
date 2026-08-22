@@ -1,4 +1,7 @@
-use crate::{PersistenceError, PostgresAdmin, SqliteAdapter, capability_text, parse_capability};
+use crate::{
+    ConformanceFault, ConformanceFaultPoint, PersistenceError, PostgresAdmin, SqliteAdapter,
+    capability_text, parse_capability,
+};
 use rutbusiness_application::{
     AssignmentBackupRow, BackupPersistencePort, CommandBackupRow, ConsumerAckBackupRow,
     EconomicHistoryBackupRow, GrantBackupRow, SequenceBackupRow, SpaceBackupCorpus, SpaceBackupRow,
@@ -237,7 +240,24 @@ pub fn read_bundle(
 }
 
 pub fn write_bundle_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), PersistenceError> {
-    let destination = path.as_ref();
+    write_bundle_atomic_inner(path.as_ref(), bytes, None)
+}
+
+/// Conformance-only entry point for replaying interruption immediately before
+/// or after durable publication of the final bundle name.
+pub fn write_bundle_atomic_with_fault(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    fault: &ConformanceFault,
+) -> Result<(), PersistenceError> {
+    write_bundle_atomic_inner(path.as_ref(), bytes, Some(fault))
+}
+
+fn write_bundle_atomic_inner(
+    destination: &Path,
+    bytes: &[u8],
+    fault: Option<&ConformanceFault>,
+) -> Result<(), PersistenceError> {
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -267,6 +287,9 @@ pub fn write_bundle_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), P
         use std::os::unix::fs::PermissionsExt;
         fs::Permissions::from_mode(0o600)
     })?;
+    if let Some(fault) = fault {
+        fault.check(ConformanceFaultPoint::BeforeBackupFinalize)?;
+    }
     fs::hard_link(&temporary, destination).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             backup_error("output already exists; refusing to overwrite")
@@ -277,6 +300,9 @@ pub fn write_bundle_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), P
     fs::remove_file(&temporary)?;
     cleanup.disarm();
     File::open(parent)?.sync_all()?;
+    if let Some(fault) = fault {
+        fault.check(ConformanceFaultPoint::AfterBackupFinalize)?;
+    }
     Ok(())
 }
 
@@ -1020,7 +1046,9 @@ impl BackupPersistencePort for SqliteAdapter {
             .execute(&mut *tx)
             .await?;
         }
+        self.checkpoint(ConformanceFaultPoint::BeforeRestoreCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterRestoreCommit)?;
         Ok(())
     }
 }
@@ -1493,7 +1521,9 @@ impl BackupPersistencePort for PostgresAdmin {
             .execute(&mut *tx)
             .await?;
         }
+        self.checkpoint(ConformanceFaultPoint::BeforeRestoreCommit)?;
         tx.commit().await?;
+        self.checkpoint(ConformanceFaultPoint::AfterRestoreCommit)?;
         Ok(())
     }
 }

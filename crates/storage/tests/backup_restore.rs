@@ -3,13 +3,14 @@ mod support;
 
 use rutbusiness_contracts::{CapabilityV2, IntentKindV2, PaymentMethodV2};
 use rutbusiness_storage::{
-    AuthenticatedContext, BackupPersistencePort, ExportMetadata, PersistenceError, PersistencePort,
+    AuthenticatedContext, BACKUP_OUTPUT_FAULT_POINTS, BackupPersistencePort, ConformanceFault,
+    ConformanceFaultPoint, ExportMetadata, PersistenceError, PersistencePort, RESTORE_FAULT_POINTS,
     ScopeSeed, SqliteAdapter, decode_bundle, encode_bundle, logical_corpus_digest, restore_bundle,
-    write_bundle_atomic,
+    write_bundle_atomic, write_bundle_atomic_with_fault,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use support::{RECORDED_AT, command_with, metadata, uuid};
+use support::{RECORDED_AT, command_with, metadata, seed_enabled, uuid};
 use uuid::Uuid;
 
 #[cfg(feature = "postgres-tests")]
@@ -329,6 +330,52 @@ async fn sqlite_backup_restore_drill_is_deterministic_strict_and_monotonic() {
     assert_eq!(bytes, encode_bundle(&source_corpus, metadata).unwrap());
     let backup = decode_bundle(&bytes, uuid(SPACE_A)).unwrap();
 
+    for (index, expected_point) in RESTORE_FAULT_POINTS.iter().copied().enumerate() {
+        let seed = 5_200 + index as u64;
+        if !seed_enabled(seed) {
+            continue;
+        }
+        let fault = ConformanceFault::replay(seed, RESTORE_FAULT_POINTS);
+        assert_eq!(fault.point(), expected_point);
+        let interrupted_path = temporary_path("restore-fault", "sqlite3");
+        let interrupted = SqliteAdapter::connect(&interrupted_path)
+            .await
+            .unwrap()
+            .with_conformance_fault(fault.clone());
+        let error = restore_bundle(&interrupted, &backup)
+            .await
+            .expect_err("restore checkpoint must interrupt the call");
+        assert!(matches!(
+            error,
+            PersistenceError::InjectedFault { seed: actual, trace }
+                if actual == seed && trace == fault.point()
+        ));
+        eprintln!("conformance seed={seed} trace={}", fault.point());
+        interrupted.close().await;
+
+        let recovered = SqliteAdapter::connect(&interrupted_path).await.unwrap();
+        if fault.point() == ConformanceFaultPoint::AfterRestoreCommit {
+            assert_eq!(
+                logical_corpus_digest(&recovered.export_space(uuid(SPACE_A)).await.unwrap())
+                    .unwrap(),
+                source_digest
+            );
+        } else {
+            assert!(matches!(
+                recovered.export_space(uuid(SPACE_A)).await,
+                Err(PersistenceError::NotFound)
+            ));
+            restore_bundle(&recovered, &backup).await.unwrap();
+            assert_eq!(
+                logical_corpus_digest(&recovered.export_space(uuid(SPACE_A)).await.unwrap())
+                    .unwrap(),
+                source_digest
+            );
+        }
+        recovered.close().await;
+        cleanup_sqlite(&interrupted_path);
+    }
+
     let restored = SqliteAdapter::connect(&restored_path).await.unwrap();
     restore_bundle(&restored, &backup).await.unwrap();
     let restored_corpus = restored.export_space(uuid(SPACE_A)).await.unwrap();
@@ -353,6 +400,7 @@ async fn sqlite_backup_restore_drill_is_deterministic_strict_and_monotonic() {
 
     assert_corruption_rejected(&bytes);
     assert_atomic_output(&bytes);
+    assert_interrupted_atomic_output(&bytes);
 
     source.close().await;
     restored.close().await;
@@ -433,6 +481,36 @@ fn assert_atomic_output(bytes: &[u8]) {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+fn assert_interrupted_atomic_output(bytes: &[u8]) {
+    for (index, expected_point) in BACKUP_OUTPUT_FAULT_POINTS.iter().copied().enumerate() {
+        let seed = 5_000 + index as u64;
+        if !seed_enabled(seed) {
+            continue;
+        }
+        let fault = ConformanceFault::replay(seed, BACKUP_OUTPUT_FAULT_POINTS);
+        assert_eq!(fault.point(), expected_point);
+        let directory = temporary_path("bundle-fault-dir", "tmp");
+        std::fs::create_dir(&directory).unwrap();
+        let output = directory.join("space.rbbundle");
+        let error = write_bundle_atomic_with_fault(&output, bytes, &fault)
+            .expect_err("backup finalization checkpoint must interrupt the call");
+        assert!(matches!(
+            error,
+            PersistenceError::InjectedFault { seed: actual, trace }
+                if actual == seed && trace == fault.point()
+        ));
+        eprintln!("conformance seed={seed} trace={}", fault.point());
+        if fault.point() == ConformanceFaultPoint::AfterBackupFinalize {
+            assert_eq!(std::fs::read(&output).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        } else {
+            assert!(!output.exists());
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
 #[cfg(feature = "postgres-tests")]
 #[tokio::test]
 async fn postgres_and_sqlite_share_one_restore_corpus_and_digest() {
@@ -459,6 +537,42 @@ async fn postgres_and_sqlite_share_one_restore_corpus_and_digest() {
     .unwrap();
     let backup = decode_bundle(&bytes, uuid(SPACE_A)).unwrap();
     source_runtime.close().await;
+
+    for (index, expected_point) in RESTORE_FAULT_POINTS.iter().copied().enumerate() {
+        let seed = 5_600 + index as u64;
+        if !seed_enabled(seed) {
+            continue;
+        }
+        let fault = ConformanceFault::replay(seed, RESTORE_FAULT_POINTS);
+        assert_eq!(fault.point(), expected_point);
+        admin.reset_for_conformance().await.unwrap();
+        let fault_admin = admin.clone().with_conformance_fault(fault.clone());
+        let error = restore_bundle(&fault_admin, &backup)
+            .await
+            .expect_err("PostgreSQL restore checkpoint must interrupt the call");
+        assert!(matches!(
+            error,
+            PersistenceError::InjectedFault { seed: actual, trace }
+                if actual == seed && trace == fault.point()
+        ));
+        eprintln!("conformance seed={seed} trace={}", fault.point());
+        if fault.point() == ConformanceFaultPoint::AfterRestoreCommit {
+            assert_eq!(
+                logical_corpus_digest(&admin.export_space(uuid(SPACE_A)).await.unwrap()).unwrap(),
+                expected_digest
+            );
+        } else {
+            assert!(matches!(
+                admin.export_space(uuid(SPACE_A)).await,
+                Err(PersistenceError::NotFound)
+            ));
+            restore_bundle(&admin, &backup).await.unwrap();
+            assert_eq!(
+                logical_corpus_digest(&admin.export_space(uuid(SPACE_A)).await.unwrap()).unwrap(),
+                expected_digest
+            );
+        }
+    }
 
     admin.reset_for_conformance().await.unwrap();
     restore_bundle(&admin, &backup).await.unwrap();

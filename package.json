@@ -14,7 +14,10 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern .vercel",
     "db:generate": "drizzle-kit generate",
     "rust:test": "cargo test --workspace",
-    "check": "npm run lint && npm run build && cargo test --workspace"
+    "check": "npm run lint && npm run build && cargo test --workspace",
+    "conformance:local": "./scripts/test-conformance.sh local",
+    "conformance:full": "./scripts/test-conformance.sh full",
+    "conformance:report": "cargo run --quiet -p rutbusiness-storage --bin rutbusiness-conformance-report -- local sqlite"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

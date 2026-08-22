@@ -571,6 +571,52 @@ test("enqueue during an active drain sets a durable rerun and is not stranded", 
   assert.deepEqual(new Set((await loadLocalState<State>())?.activities.map((activity) => activity.syncStatus)), new Set(["confirmed"]));
 });
 
+test("seeded virtual backoff retries finitely and coalesces concurrent tab requests", async (context) => {
+  const seed = 6_001;
+  const delays: number[] = [];
+  let passes = 0;
+  const scheduler = new SyncDrainScheduler({
+    profileId: PERSON,
+    ownerId: `seed-${seed}`,
+    maxPasses: 3,
+    retryDelayMs: (failedPasses) => failedPasses * 10,
+    sleep: async (delayMs) => { delays.push(delayMs); },
+    runPass: async () => {
+      passes += 1;
+      if (passes < 3) {
+        void scheduler.request();
+        throw new Error(`connection-failure-${passes}`);
+      }
+    },
+  });
+  await scheduler.request();
+  assert.equal(passes, 3);
+  assert.deepEqual(delays, [10, 20]);
+  context.diagnostic(`conformance seed=${seed} trace=connection-failure>backoff>recovered`);
+});
+
+test("seeded scheduler reruns stop at the finite pass envelope", async (context) => {
+  const seed = 6_002;
+  const delays: number[] = [];
+  let passes = 0;
+  const scheduler = new SyncDrainScheduler({
+    profileId: PERSON,
+    ownerId: `seed-${seed}`,
+    maxPasses: 3,
+    retryDelayMs: (failedPasses) => failedPasses,
+    sleep: async (delayMs) => { delays.push(delayMs); },
+    runPass: async () => {
+      passes += 1;
+      void scheduler.request();
+      throw new Error(`connection-failure-${passes}`);
+    },
+  });
+  await assert.rejects(scheduler.request(), /connection-failure-3/);
+  assert.equal(passes, 3);
+  assert.deepEqual(delays, [1, 2]);
+  context.diagnostic(`conformance seed=${seed} trace=connection-failure>bounded-at-3`);
+});
+
 test("a crashed owner is fenced and a reloaded tab takes over after the lease", async () => {
   const first = await requestDrainLease(PERSON, "tab-before-reload", 100, 1_000);
   assert.ok(first);

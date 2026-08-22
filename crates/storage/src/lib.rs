@@ -11,6 +11,7 @@ mod sqlite;
 pub use backup::{
     ExportMetadata, ValidatedBackup, decode_bundle, encode_bundle, export_bundle,
     logical_corpus_digest, read_bundle, restore_bundle, write_bundle_atomic,
+    write_bundle_atomic_with_fault,
 };
 pub use postgres::{PostgresAdapter, PostgresAdmin};
 pub use rutbusiness_application::{
@@ -31,11 +32,125 @@ use rutbusiness_kernel::{
     FinancialDecisionInput, FinancialPersistenceContext, GrantBudgetSnapshot, IntentKind,
     PaymentMethod, Proposal, SpaceId, decide_financial,
 };
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use thiserror::Error;
 use uuid::Uuid;
 
 pub const MAX_PAGE_SIZE: u32 = 100;
+
+/// Narrow, deterministic checkpoints used only by the storage conformance
+/// suite. A scenario fails once, so reopening the adapter and replaying the
+/// same command exercises the real recovery path rather than a mock database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceFaultPoint {
+    BeforeDomainDecision,
+    AfterDomainDecision,
+    BeforeIdempotencyRecord,
+    AfterIdempotencyRecord,
+    BeforeEconomicEvent,
+    AfterEconomicEvent,
+    BeforeCommandAck,
+    AfterCommandAck,
+    BeforeChangeFeed,
+    AfterChangeFeed,
+    BeforeTransactionCommit,
+    AfterTransactionCommit,
+    BeforeConsumerAck,
+    AfterConsumerAck,
+    BeforeConsumerAckCommit,
+    AfterConsumerAckCommit,
+    BeforeBackupFinalize,
+    AfterBackupFinalize,
+    BeforeRestoreCommit,
+    AfterRestoreCommit,
+}
+
+impl fmt::Display for ConformanceFaultPoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+pub const ECONOMIC_FAULT_POINTS: &[ConformanceFaultPoint] = &[
+    ConformanceFaultPoint::BeforeDomainDecision,
+    ConformanceFaultPoint::AfterDomainDecision,
+    ConformanceFaultPoint::BeforeIdempotencyRecord,
+    ConformanceFaultPoint::AfterIdempotencyRecord,
+    ConformanceFaultPoint::BeforeEconomicEvent,
+    ConformanceFaultPoint::AfterEconomicEvent,
+    ConformanceFaultPoint::BeforeCommandAck,
+    ConformanceFaultPoint::AfterCommandAck,
+    ConformanceFaultPoint::BeforeChangeFeed,
+    ConformanceFaultPoint::AfterChangeFeed,
+    ConformanceFaultPoint::BeforeTransactionCommit,
+    ConformanceFaultPoint::AfterTransactionCommit,
+];
+
+pub const CONSUMER_ACK_FAULT_POINTS: &[ConformanceFaultPoint] = &[
+    ConformanceFaultPoint::BeforeConsumerAck,
+    ConformanceFaultPoint::AfterConsumerAck,
+    ConformanceFaultPoint::BeforeConsumerAckCommit,
+    ConformanceFaultPoint::AfterConsumerAckCommit,
+];
+
+pub const BACKUP_OUTPUT_FAULT_POINTS: &[ConformanceFaultPoint] = &[
+    ConformanceFaultPoint::BeforeBackupFinalize,
+    ConformanceFaultPoint::AfterBackupFinalize,
+];
+
+pub const RESTORE_FAULT_POINTS: &[ConformanceFaultPoint] = &[
+    ConformanceFaultPoint::BeforeRestoreCommit,
+    ConformanceFaultPoint::AfterRestoreCommit,
+];
+
+/// One seed selects one checkpoint from a named matrix. The error contains the
+/// seed and the single checkpoint trace needed to replay a failure.
+#[derive(Debug, Clone)]
+pub struct ConformanceFault {
+    seed: u64,
+    point: ConformanceFaultPoint,
+    armed: Arc<AtomicBool>,
+}
+
+impl ConformanceFault {
+    pub fn replay(seed: u64, matrix: &[ConformanceFaultPoint]) -> Self {
+        assert!(
+            !matrix.is_empty(),
+            "a conformance fault matrix cannot be empty"
+        );
+        let index = usize::try_from(seed % matrix.len() as u64).expect("matrix index fits usize");
+        Self {
+            seed,
+            point: matrix[index],
+            armed: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub const fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub const fn point(&self) -> ConformanceFaultPoint {
+        self.point
+    }
+
+    fn check(&self, point: ConformanceFaultPoint) -> Result<(), PersistenceError> {
+        if point == self.point && self.armed.swap(false, Ordering::SeqCst) {
+            return Err(PersistenceError::InjectedFault {
+                seed: self.seed,
+                trace: point,
+            });
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeSeed {
@@ -82,6 +197,11 @@ pub enum PersistenceError {
     Io(#[from] std::io::Error),
     #[error("domain kernel rejected the command: {0}")]
     Domain(String),
+    #[error("injected conformance fault; seed={seed}; trace={trace}")]
+    InjectedFault {
+        seed: u64,
+        trace: ConformanceFaultPoint,
+    },
 }
 
 #[derive(Debug, Clone)]

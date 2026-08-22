@@ -47,6 +47,12 @@ No se registran rutas `/api/v2`. No hay autenticación, sync multi-dispositivo n
 
 Es una herramienta local bajo credenciales del operador. No aporta réplica, agenda, upload, cifrado, firma, retención ni garantías de disaster recovery o archivo legal.
 
+## Capa de conformidad de fallas y concurrencia
+
+Los adapters SQL admiten una costura explícita `ConformanceFault` de un solo disparo; la construcción normal no la instala. Seeds fijos interrumpen decisión, comando idempotente, evento, ACK, feed, commit, ACK de consumidor, finalización de bundle y commit de restore. Cada caso descarta la conexión y reabre el mismo destino para distinguir rollback completo de respuesta perdida después de commit. La matriz compartida exige replay idéntico, conflicto de payload, una sola historia, secuencia/ACK crecientes y restore todo-o-nada.
+
+Escritores/lectores concurrentes representan colas de pestañas en varios agentes y espacios. El orden exigido es FIFO por cola lógica y cursor monotónico; no se promete un orden global entre colas simultáneas. PostgreSQL repite lecturas sin filtros bajo contexto runtime para que RLS, no un `WHERE` de aplicación, sea la evidencia de aislamiento. Scheduler, timeout y backoff tienen límites finitos. Tiers, seeds y escalas medibles viven en [`conformance.md`](conformance.md); no amplían los límites durables ni activan cloud.
+
 ## Capas actuales
 
 - **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
@@ -55,7 +61,7 @@ Es una herramienta local bajo credenciales del operador. No aporta réplica, age
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
 - **API Rust:** adapter Axum `/api/v1`, loopback, mutex de proceso y port de snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
-- **Persistencia v2 opt-in:** ports económico y backup en `crates/application`; adapters SQLite y PostgreSQL/RLS, migraciones y CLI local en `crates/storage`. No está conectado a rutas HTTP ni a IndexedDB/v1.
+- **Persistencia v2 opt-in:** ports económico y backup en `crates/application`; adapters SQLite y PostgreSQL/RLS, migraciones, CLI local y costuras acotadas de conformidad en `crates/storage`. No está conectado a rutas HTTP ni a IndexedDB/v1.
 - **Cloud (no implementado):** autenticación, exposición de servicio, réplica, cifrado, custodia/agenda de backups y disaster recovery siguen fuera de este slice.
 
 ## Contratos e invariantes ejecutables v1

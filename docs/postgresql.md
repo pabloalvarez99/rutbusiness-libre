@@ -48,7 +48,11 @@ El gate no se omite silenciosamente ni apunta a una base compartida. Levanta Pos
 
 ```bash
 ./scripts/test-postgres.sh
+# Gate integral, con matrices web/Rust paralelas y reporte full en ambos motores:
+npm run conformance:full
 ```
+
+El segundo comando falla si Docker/PostgreSQL no está disponible; no convierte esa ausencia en skip. Seeds, concurrencia, límites de workers y evidencia de escala se documentan en [`conformance.md`](conformance.md).
 
 Para una instancia desechable ya disponible:
 
