@@ -6,7 +6,8 @@ use axum::{
     routing::{get, post},
 };
 use rutbusiness_kernel::{
-    AcceptedResult, AgentAssignmentId, ConfirmedCommand, DomainError, Engine, LedgerEvent, Receipt,
+    AgentAssignment, AgentAssignmentId, Budget, Capability, ConfirmedCommand, ControlCommand,
+    ControlReceipt, DenialReceipt, DomainError, Engine, ExecutionDecision, LedgerEvent, Receipt,
     SpaceId,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 const ACK_VERSION: &str = "rutbusiness.sync.ack.v1";
 const RECONCILE_VERSION: &str = "rutbusiness.sync.reconcile.v1";
+const CONTROL_ACK_VERSION: &str = "rutbusiness.agent-control.ack.v1";
 const DEFAULT_DATA_FILE: &str = "rutbusiness-api-state.json";
 
 const DEMO_GRANTS: [(&str, &str); 3] = [
@@ -58,26 +60,70 @@ impl DurableEngine {
         } else {
             Engine::default()
         };
-        for (space, agent) in DEMO_GRANTS {
-            engine.grant(
-                SpaceId(Uuid::parse_str(space).expect("valid demo space UUID")),
-                AgentAssignmentId(Uuid::parse_str(agent).expect("valid demo agent UUID")),
-            );
+        engine.migrate_snapshot();
+        let demo_names = ["Mi ayudante", "Cobranzas", "Ayudante del taller"];
+        let demo_caps = [
+            vec![Capability::RecordSales, Capability::RecordExpenses],
+            vec![Capability::RecordCredit, Capability::RecordPayments],
+            vec![Capability::RecordSales, Capability::RecordExpenses],
+        ];
+        for (index, (space, agent)) in DEMO_GRANTS.into_iter().enumerate() {
+            let space_id = SpaceId(Uuid::parse_str(space).expect("valid demo space UUID"));
+            let agent_id =
+                AgentAssignmentId(Uuid::parse_str(agent).expect("valid demo agent UUID"));
+            if engine.assignment(space_id, agent_id).is_none() {
+                engine.configure(ControlCommand {
+                    idempotency_key: Uuid::parse_str(&format!(
+                        "0195f000-0000-7000-9000-{:012}",
+                        index + 1
+                    ))
+                    .expect("valid demo command UUID"),
+                    space_id,
+                    agent_assignment_id: agent_id,
+                    confirmed_by: Uuid::parse_str("0195f000-0000-7000-8000-000000000201")
+                        .expect("valid demo person UUID"),
+                    display_name: demo_names[index].to_owned(),
+                    capabilities: demo_caps[index].iter().copied().collect(),
+                    budget: Budget::new(500_000, 100).expect("valid demo budget"),
+                })?;
+            }
         }
         Ok(Self { path, engine })
     }
 
     fn execute(&mut self, command: ConfirmedCommand) -> Result<SyncAck, ApiError> {
-        // Mutate a clone first: a failed durable write cannot leave a memory-only acceptance.
+        // Mutate a clone first: a failed durable write cannot leave a memory-only decision.
         let mut candidate = self.engine.clone();
-        let AcceptedResult { event, receipt } = candidate.execute(command.clone())?;
+        let decision = candidate.attempt(command.clone())?;
         persist_atomically(&self.path, &candidate).map_err(ApiError::storage)?;
         self.engine = candidate;
-        Ok(SyncAck {
-            protocol_version: ACK_VERSION,
-            space_id: command.proposal.space_id,
+        match decision {
+            ExecutionDecision::Accepted(result) => Ok(SyncAck {
+                protocol_version: ACK_VERSION,
+                space_id: command.proposal.space_id,
+                idempotency_key: command.idempotency_key,
+                accepted_event: result.event,
+                receipt: result.receipt,
+            }),
+            ExecutionDecision::Denied(receipt) => Err(ApiError::denied(receipt)),
+        }
+    }
+
+    fn configure(&mut self, command: ControlCommand) -> Result<ControlAck, ApiError> {
+        let mut candidate = self.engine.clone();
+        let receipt = candidate.configure(command.clone())?;
+        persist_atomically(&self.path, &candidate).map_err(ApiError::storage)?;
+        self.engine = candidate;
+        Ok(ControlAck {
+            protocol_version: CONTROL_ACK_VERSION,
+            space_id: command.space_id,
+            agent_assignment_id: command.agent_assignment_id,
             idempotency_key: command.idempotency_key,
-            accepted_event: event,
+            assignment: self
+                .engine
+                .assignment(command.space_id, command.agent_assignment_id)
+                .expect("configured assignment")
+                .clone(),
             receipt,
         })
     }
@@ -158,6 +204,16 @@ struct SyncAck {
     receipt: Receipt,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct ControlAck {
+    protocol_version: &'static str,
+    space_id: SpaceId,
+    agent_assignment_id: AgentAssignmentId,
+    idempotency_key: Uuid,
+    assignment: AgentAssignment,
+    receipt: ControlReceipt,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct ReconcileEntry {
     idempotency_key: Uuid,
@@ -207,6 +263,8 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/v1/commands", post(execute))
+        .route("/api/v1/agent-controls", post(configure_agent))
+        .route("/api/v1/spaces/{space_id}/agents", get(list_agents))
         .route("/api/v1/spaces/{space_id}/reconciliation", post(reconcile))
         .layer(CorsLayer::permissive())
         .with_state(AppState {
@@ -238,6 +296,27 @@ async fn execute(
     state.engine.lock().await.execute(command).map(Json)
 }
 
+async fn configure_agent(
+    State(state): State<AppState>,
+    Json(command): Json<ControlCommand>,
+) -> Result<Json<ControlAck>, ApiError> {
+    state.engine.lock().await.configure(command).map(Json)
+}
+
+async fn list_agents(
+    State(state): State<AppState>,
+    AxumPath(space_id): AxumPath<Uuid>,
+) -> Json<Vec<AgentAssignment>> {
+    Json(
+        state
+            .engine
+            .lock()
+            .await
+            .engine
+            .assignments_for(SpaceId(space_id)),
+    )
+}
+
 async fn reconcile(
     State(state): State<AppState>,
     AxumPath(space_id): AxumPath<Uuid>,
@@ -261,6 +340,7 @@ async fn reconcile(
 struct ApiError {
     status: StatusCode,
     message: String,
+    denial_receipt: Option<Box<DenialReceipt>>,
 }
 
 impl ApiError {
@@ -268,6 +348,7 @@ impl ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: format!("no se pudo confirmar el almacenamiento durable: {error}"),
+            denial_receipt: None,
         }
     }
 
@@ -275,6 +356,15 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            denial_receipt: None,
+        }
+    }
+
+    fn denied(receipt: DenialReceipt) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: receipt.message.clone(),
+            denial_receipt: Some(Box::new(receipt)),
         }
     }
 }
@@ -288,17 +378,20 @@ impl From<DomainError> for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY
             },
             message: error.to_string(),
+            denial_receipt: None,
         }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        (
-            self.status,
-            Json(serde_json::json!({ "error": self.message })),
-        )
-            .into_response()
+        let body = match self.denial_receipt {
+            Some(receipt) => {
+                serde_json::json!({ "error": self.message, "denial_receipt": receipt })
+            }
+            None => serde_json::json!({ "error": self.message }),
+        };
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -309,6 +402,23 @@ mod tests {
 
     fn test_path() -> PathBuf {
         std::env::temp_dir().join(format!("rutbusiness-api-test-{}.json", Uuid::now_v7()))
+    }
+
+    fn control_command(
+        space: SpaceId,
+        agent: AgentAssignmentId,
+        capabilities: &[Capability],
+        key: Uuid,
+    ) -> ControlCommand {
+        ControlCommand {
+            idempotency_key: key,
+            space_id: space,
+            agent_assignment_id: agent,
+            confirmed_by: Uuid::now_v7(),
+            display_name: "Agente acotado".to_owned(),
+            capabilities: capabilities.iter().copied().collect(),
+            budget: Budget::new(5_000, 1).unwrap(),
+        }
     }
 
     fn command(space: SpaceId, agent: AgentAssignmentId, key: Uuid) -> ConfirmedCommand {
@@ -353,6 +463,52 @@ mod tests {
         let retry = restarted.execute(command).unwrap();
         assert_eq!(first, retry);
         assert_eq!(restarted.engine.ledger_for(space).len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn control_ack_policy_revocation_and_denials_survive_restart_without_crossing_scope() {
+        let path = test_path();
+        let space = SpaceId(Uuid::now_v7());
+        let other_space = SpaceId(Uuid::now_v7());
+        let agent = AgentAssignmentId(Uuid::now_v7());
+        let control = control_command(space, agent, &[Capability::RecordSales], Uuid::now_v7());
+        let first = DurableEngine::open(path.clone())
+            .unwrap()
+            .configure(control.clone())
+            .unwrap();
+        assert_eq!(first.protocol_version, CONTROL_ACK_VERSION);
+        assert_eq!(first.assignment.budget.max_commands, 1);
+        assert!(
+            first
+                .assignment
+                .capabilities
+                .contains(&Capability::RecordSales)
+        );
+
+        let mut restarted = DurableEngine::open(path.clone()).unwrap();
+        assert_eq!(restarted.configure(control).unwrap(), first);
+        assert!(restarted.engine.assignments_for(other_space).is_empty());
+        restarted
+            .execute(command(space, agent, Uuid::now_v7()))
+            .unwrap();
+
+        let revoke = control_command(space, agent, &[], Uuid::now_v7());
+        let receipt = restarted.configure(revoke).unwrap().receipt;
+        assert_eq!(receipt.revoked, vec![Capability::RecordSales]);
+        let denied_command = command(space, agent, Uuid::now_v7());
+        let denied = restarted.execute(denied_command.clone()).unwrap_err();
+        let denial_receipt = denied.denial_receipt.expect("auditable denial");
+        assert_eq!(denial_receipt.space_id, space);
+        assert_eq!(denial_receipt.agent_assignment_id, agent);
+
+        let mut restarted_again = DurableEngine::open(path.clone()).unwrap();
+        let retry = restarted_again.execute(denied_command).unwrap_err();
+        assert_eq!(
+            retry.denial_receipt.as_deref(),
+            Some(denial_receipt.as_ref())
+        );
+        assert_eq!(restarted_again.engine.ledger_for(space).len(), 1);
         fs::remove_file(path).unwrap();
     }
 

@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
+  acknowledgeAgentControl,
+  acknowledgeDeniedOutboxItem,
   acknowledgeOutboxItem,
   enqueueLocalChange,
   listOutbox,
   loadLocalState,
   markOutboxError,
 } from "../app/local-store.ts";
-import { ACK_VERSION, drainOutbox, validateAck } from "../app/sync-contract.ts";
-import type { ConfirmedCommand, OutboxItem, SyncAck } from "../app/sync-contract.ts";
+import { agentScopeKey, valuesForAgent } from "../app/agent-scope.ts";
+import { ACK_VERSION, CONTROL_ACK_VERSION, drainOutbox, validateAck, validateControlAck, validateDenialReceipt } from "../app/sync-contract.ts";
+import type { AgentControlAck, AgentControlOutboxItem, ConfirmedCommand, DenialReceipt, FinancialOutboxItem, SyncAck } from "../app/sync-contract.ts";
 
 const SPACE_A = "0195f000-0000-7000-8000-000000000001";
 const SPACE_B = "0195f000-0000-7000-8000-000000000002";
@@ -32,7 +35,7 @@ function uuid(): string {
   return `0195f000-0000-7000-8000-${serial.toString().padStart(12, "0")}`;
 }
 
-function item(spaceId = SPACE_A): OutboxItem {
+function item(spaceId = SPACE_A): FinancialOutboxItem {
   const key = uuid();
   const command: ConfirmedCommand = {
     idempotency_key: key,
@@ -51,7 +54,7 @@ function item(spaceId = SPACE_A): OutboxItem {
   return { id: key, spaceId, command, queuedAt: "2026-01-01T00:00:00.000Z" };
 }
 
-function ackFor(queued: OutboxItem): SyncAck {
+function ackFor(queued: FinancialOutboxItem): SyncAck {
   const eventId = uuid();
   return {
     protocol_version: ACK_VERSION,
@@ -61,6 +64,7 @@ function ackFor(queued: OutboxItem): SyncAck {
       id: eventId,
       sequence: 1,
       space_id: queued.spaceId,
+      agent_assignment_id: queued.command.proposal.agent_assignment_id,
       kind: queued.command.proposal.kind,
       amount: queued.command.proposal.amount,
       description: queued.command.proposal.description,
@@ -71,6 +75,7 @@ function ackFor(queued: OutboxItem): SyncAck {
       id: uuid(),
       command_key: queued.id,
       space_id: queued.spaceId,
+      agent_assignment_id: queued.command.proposal.agent_assignment_id,
       ledger_event_id: eventId,
     },
   };
@@ -80,9 +85,10 @@ type State = {
   activities: Array<{
     receipt: string;
     spaceId: string;
-    syncStatus: "queued" | "confirmed" | "error";
+    syncStatus: "queued" | "confirmed" | "error" | "denied";
     syncError?: string;
     remoteEventId?: string;
+    denialReceipt?: DenialReceipt;
   }>;
 };
 
@@ -200,4 +206,134 @@ test("ACK validator binds version, workspace, key, event, receipt, and financial
     ...ack,
     accepted_event: { ...ack.accepted_event, amount: ack.accepted_event.amount + 1 },
   }), /evento aceptado/);
+  assert.throws(() => validateAck(queued, {
+    ...ack,
+    receipt: { ...ack.receipt, agent_assignment_id: uuid() },
+  }), /recibo remoto/);
+});
+
+function controlItem(spaceId = SPACE_A, assignmentId = AGENT): AgentControlOutboxItem {
+  const key = uuid();
+  return {
+    kind: "agent_control",
+    id: key,
+    spaceId,
+    assignmentId,
+    queuedAt: "2026-01-01T00:00:00.000Z",
+    command: {
+      idempotency_key: key,
+      space_id: spaceId,
+      agent_assignment_id: assignmentId,
+      confirmed_by: PERSON,
+      display_name: "Caja",
+      capabilities: ["record_sales"],
+      budget: { max_command_clp: 25_000, max_commands: 8 },
+    },
+  };
+}
+
+function controlAckFor(item: AgentControlOutboxItem): AgentControlAck {
+  return {
+    protocol_version: CONTROL_ACK_VERSION,
+    space_id: item.spaceId,
+    agent_assignment_id: item.assignmentId,
+    idempotency_key: item.id,
+    assignment: {
+      space_id: item.spaceId,
+      id: item.assignmentId,
+      display_name: item.command.display_name,
+      capabilities: item.command.capabilities,
+      budget: item.command.budget,
+      executed_commands: 0,
+    },
+    receipt: {
+      id: uuid(), command_key: item.id, space_id: item.spaceId,
+      agent_assignment_id: item.assignmentId, granted: ["record_sales"], revoked: [],
+      budget: item.command.budget, message: "aplicado",
+    },
+  };
+}
+
+type AgentState = State & {
+  agents: Array<{ id: string; spaceId: string; syncStatus: "queued" | "confirmed" | "error"; remoteReceiptId?: string }>;
+  agentChanges: Array<{ id: string; spaceId: string; assignmentId: string; syncStatus: "queued" | "confirmed" | "error"; remoteReceiptId?: string }>;
+  messages: Record<string, Array<{ body: string }>>;
+};
+
+test("agent control survives reload and only a fully scoped ACK removes it", async () => {
+  const queued = controlItem();
+  const state: AgentState = {
+    activities: [],
+    agents: [{ id: queued.assignmentId, spaceId: queued.spaceId, syncStatus: "queued" }],
+    agentChanges: [{ id: queued.id, spaceId: queued.spaceId, assignmentId: queued.assignmentId, syncStatus: "queued" }],
+    messages: { [agentScopeKey(queued.spaceId, queued.assignmentId)]: [{ body: "solo caja" }] },
+  };
+  await enqueueLocalChange(state, queued);
+  assert.deepEqual(await loadLocalState<AgentState>(), state);
+  assert.deepEqual(await listOutbox(SPACE_A), [queued]);
+
+  const crossed = { ...controlAckFor(queued), agent_assignment_id: uuid() } as AgentControlAck;
+  await assert.rejects(acknowledgeAgentControl<AgentState>(queued, crossed), /otro agente o espacio/);
+  assert.equal((await listOutbox()).length, 1);
+
+  const ack = controlAckFor(queued);
+  await acknowledgeAgentControl<AgentState>(queued, ack);
+  const reloaded = await loadLocalState<AgentState>();
+  assert.deepEqual(await listOutbox(), []);
+  assert.equal(reloaded?.agents[0].syncStatus, "confirmed");
+  assert.equal(reloaded?.agentChanges[0].remoteReceiptId, ack.receipt.id);
+});
+
+test("a scoped denial receipt is persisted, removes only its command, and survives reload", async () => {
+  const queued = item();
+  const state: State = { activities: [{ receipt: queued.id, spaceId: queued.spaceId, syncStatus: "queued" }] };
+  await enqueueLocalChange(state, queued);
+  const denial: DenialReceipt = {
+    id: uuid(), command_key: queued.id, space_id: queued.spaceId,
+    agent_assignment_id: queued.command.proposal.agent_assignment_id,
+    reason: "command_amount_exceeded", message: "Aumenta el límite o reduce el monto",
+    required_capability: "record_sales", max_command_clp: 1_000, remaining_commands: 2,
+  };
+  assert.equal(validateDenialReceipt(queued, denial), denial);
+  await acknowledgeDeniedOutboxItem<State>(queued, denial);
+  assert.deepEqual(await listOutbox(), []);
+  const reloaded = await loadLocalState<State>();
+  assert.equal(reloaded?.activities[0].syncStatus, "denied");
+  assert.equal(reloaded?.activities[0].denialReceipt?.id, denial.id);
+  assert.throws(() => validateDenialReceipt(queued, { ...denial, space_id: SPACE_B }), /otro comando/);
+});
+
+test("mixed financial and control outbox uses durable queue time, not random UUID order", async () => {
+  const financial = item();
+  const control = controlItem();
+  control.queuedAt = "2026-01-01T00:00:01.000Z";
+  financial.queuedAt = "2026-01-01T00:00:02.000Z";
+  const state: AgentState = {
+    activities: [{ receipt: financial.id, spaceId: financial.spaceId, syncStatus: "queued" }],
+    agents: [{ id: control.assignmentId, spaceId: control.spaceId, syncStatus: "queued" }],
+    agentChanges: [{ id: control.id, spaceId: control.spaceId, assignmentId: control.assignmentId, syncStatus: "queued" }],
+    messages: {},
+  };
+  await enqueueLocalChange(state, financial);
+  await enqueueLocalChange(state, control);
+  assert.deepEqual(await listOutbox(), [control, financial]);
+});
+
+test("control ACK rejects cross-space policy and local memory keys isolate assignment plus space", () => {
+  const queued = controlItem();
+  const ack = controlAckFor(queued);
+  assert.equal(validateControlAck(queued, ack), ack);
+  assert.throws(() => validateControlAck(queued, {
+    ...ack,
+    assignment: { ...ack.assignment, space_id: SPACE_B },
+  }), /política aplicada/);
+  assert.notEqual(agentScopeKey(SPACE_A, AGENT), agentScopeKey(SPACE_B, AGENT));
+  const otherAgent = uuid();
+  assert.notEqual(agentScopeKey(SPACE_A, AGENT), agentScopeKey(SPACE_A, otherAgent));
+  const activity = [
+    { spaceId: SPACE_A, assignmentId: AGENT, value: "a" },
+    { spaceId: SPACE_A, assignmentId: otherAgent, value: "b" },
+    { spaceId: SPACE_B, assignmentId: AGENT, value: "c" },
+  ];
+  assert.deepEqual(valuesForAgent(activity, SPACE_A, AGENT), [activity[0]]);
 });

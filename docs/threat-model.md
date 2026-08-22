@@ -4,20 +4,23 @@
 
 Datos económicos, identidades, archivos del cuaderno, memoria de agentes, grants, recibos, credenciales y perfiles fiscales.
 
-## Fronteras y controles implementados en fase 2
+## Fronteras y controles implementados en fases 2 y 3
 
 - **Duplicación/replay:** la clave idempotente se liga al comando completo. Un retry idéntico recibe exactamente el mismo evento/recibo; una clave reutilizada con otro payload o espacio recibe `409` y no escribe.
 - **ACK falso, viejo o cruzado:** el cliente valida versión, espacio, clave, payload financiero, punteros evento/recibo y UUID antes de retirar la cola. La validación y el retiro vuelven a ocurrir dentro de la transacción local.
 - **Corte durante upload:** la API persiste y sincroniza a disco antes del ACK. Si la respuesta se pierde, el outbox repite; si el commit local se interrumpe, el item permanece. La aceptación idempotente impide un segundo evento monetario.
-- **Fuga entre espacios:** eventos, recibos, índices de outbox, endpoint de reconciliación y grants tienen scope de espacio. Pruebas negativas verifican que cola, ledger y grant de un espacio no crucen al otro.
+- **Fuga entre espacios o asignaciones:** eventos y recibos económicos llevan ambos IDs; capacidades, memoria, actividad de control y rechazos usan `(space_id, agent_assignment_id)`. La conversación local usa la misma clave compuesta. Pruebas negativas cruzan cada dimensión de forma independiente.
 - **Divergencia:** se compara la secuencia confirmada por espacio y se reportan faltantes/desconocidos. No hay last-write-wins, merge silencioso, edición ni borrado de ledger.
 - **Falla de persistencia API:** el engine vivo solo se reemplaza después de archivo temporal + `fsync` + rename + `fsync` del directorio. Sin commit durable no hay ACK.
-- **Agente sobreactuando:** proposal visible, confirmación humana, grant compuesto, monto CLP positivo y recibo son obligatorios.
+- **Agente sobreactuando:** proposal visible y confirmación humana siguen obligatorios. El kernel deriva la capacidad requerida, exige el grant compuesto y comprueba máximo CLP por registro y contador total antes de tocar el ledger.
+- **Revocación offline fuera de orden:** controles y movimientos comparten una cola ordenada. El drenaje se detiene en la primera falla; así un comando posterior no adelanta una revocación pendiente. La revocación afecta de inmediato la siguiente evaluación en Rust.
+- **Rechazo ambiguo o repetido:** permisos ausentes y presupuestos excedidos producen recibos durablemente auditables. Están ligados a comando, espacio y asignación; retries devuelven el mismo rechazo y no consumen presupuesto.
+- **Cambio de política engañoso:** Agent Studio exige preview/confirmación, guarda el cambio y su comando atómicamente, y distingue “en cola” de “aplicado por servidor”. La UI deshabilita accesos revocados, pero la autoridad siempre es Rust.
 
 ## Riesgos abiertos y límites honestos
 
 - El snapshot es una sola copia local. Borrado, corrupción, rollback del volumen o dos procesos escribiendo el mismo archivo no están tolerados ni se llaman backup.
-- La API local no autentica personas/dispositivos, usa grants demo estáticos y CORS permisivo. Debe permanecer en loopback; exponerla a una red rompería el modelo de confianza.
+- La API local no autentica personas/dispositivos y usa CORS permisivo. Las asignaciones demo ya tienen políticas mutables y durables, pero cualquiera con acceso al loopback podría cambiarlas. Exponer la API a una red rompería el modelo de confianza.
 - `localStorage` solo se usa como envelope coherente cuando el navegador no ofrece IndexedDB; tiene garantías de cuota/durabilidad inferiores. Un error de escritura se presenta como error y no como guardado.
 - La reconciliación detecta pero deliberadamente no repara divergencia financiera. Reparación/importación requiere una decisión humana y un comando append-only futuro.
 - **Prompt injection en adjuntos:** contenido no confiable nunca debe conceder tools ni cambiar políticas (adjuntos aún no ejecutan acciones).

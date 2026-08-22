@@ -2,18 +2,39 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  acknowledgeAgentControl,
+  acknowledgeDeniedOutboxItem,
   acknowledgeOutboxItem,
   enqueueLocalChange,
   listOutbox,
   loadLocalState,
+  markAgentControlError,
   markOutboxError,
 } from "./local-store";
-import { drainOutbox, RECONCILE_VERSION } from "./sync-contract";
-import type { ConfirmedCommand, OutboxItem } from "./sync-contract";
+import { agentScopeKey } from "./agent-scope";
+import { RECONCILE_VERSION, validateAck, validateControlAck, validateDenialReceipt } from "./sync-contract";
+import type {
+  AgentControlOutboxItem,
+  Capability,
+  ConfirmedCommand,
+  DenialReceipt,
+} from "./sync-contract";
 
 type IntentKind = "sale" | "credit" | "payment" | "expense";
 type Space = { id: string; name: string; kind: "negocio" | "proyecto" };
-type Agent = { id: string; name: string; role: string; spaceId: string };
+type SyncState = "queued" | "confirmed" | "error" | "denied";
+type Agent = {
+  id: string;
+  name: string;
+  role: string;
+  spaceId: string;
+  capabilities: Capability[];
+  maxCommandClp: number;
+  maxCommands: number;
+  syncStatus: SyncState;
+  syncError?: string;
+  remoteReceiptId?: string;
+};
 type Draft = {
   kind: IntentKind;
   description: string;
@@ -24,6 +45,7 @@ type Draft = {
 type Activity = Draft & {
   id: string;
   spaceId: string;
+  agentAssignmentId: string;
   amountClp: number;
   createdAt: string;
   receipt: string;
@@ -32,19 +54,32 @@ type Activity = Draft & {
   remoteEventId?: string;
   remoteReceiptId?: string;
   remoteSequence?: number;
+  denialReceipt?: DenialReceipt;
 };
 type Message = { id: string; from: "person" | "agent"; body: string };
-type PersistedState = { activities: Activity[]; messages: Record<string, Message[]> };
+type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
+type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[] };
+type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
 
 const spaces: Space[] = [
   { id: "0195f000-0000-7000-8000-000000000001", name: "Feria del sábado", kind: "negocio" },
   { id: "0195f000-0000-7000-8000-000000000002", name: "Taller de costuras", kind: "proyecto" },
 ];
-const agents: Agent[] = [
-  { id: "0195f000-0000-7000-8000-000000000101", name: "Mi ayudante", role: "Ventas y caja", spaceId: spaces[0].id },
-  { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: spaces[0].id },
-  { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Pedidos y gastos", spaceId: spaces[1].id },
+const seedAgents: Agent[] = [
+  { id: "0195f000-0000-7000-8000-000000000101", name: "Mi ayudante", role: "Ventas y gastos", spaceId: spaces[0].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
+  { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: spaces[0].id, capabilities: ["record_credit", "record_payments"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
+  { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Ventas y gastos", spaceId: spaces[1].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
 ];
+const capabilityCopy: Array<{ id: Capability; title: string; detail: string }> = [
+  { id: "record_sales", title: "Anotar ventas", detail: "Puede guardar ventas confirmadas por ti." },
+  { id: "record_credit", title: "Anotar fiados", detail: "Puede registrar quién queda debiendo." },
+  { id: "record_payments", title: "Anotar abonos", detail: "Puede descontar pagos de una persona." },
+  { id: "record_expenses", title: "Anotar gastos", detail: "Puede guardar salidas de dinero confirmadas." },
+];
+function roleFor(capabilities: Capability[]) {
+  if (capabilities.length === 0) return "Sin permisos para registrar";
+  return capabilityCopy.filter((item) => capabilities.includes(item.id)).map((item) => item.title.replace("Anotar ", "")).join(" y ");
+}
 const CONFIRMED_BY = "0195f000-0000-7000-8000-000000000201";
 const configuredApiBase = process.env.NEXT_PUBLIC_SYNC_API_URL?.trim();
 const API_BASE = configuredApiBase
@@ -52,6 +87,9 @@ const API_BASE = configuredApiBase
   : process.env.NODE_ENV === "development"
     ? "http://127.0.0.1:8080"
     : null;
+const requiredCapability: Record<IntentKind, Capability> = {
+  sale: "record_sales", credit: "record_credit", payment: "record_payments", expense: "record_expenses",
+};
 const labels: Record<IntentKind, string> = {
   sale: "Venta",
   credit: "Fiado",
@@ -59,8 +97,9 @@ const labels: Record<IntentKind, string> = {
   expense: "Gasto",
 };
 const initialMessages: Record<string, Message[]> = {
-  [spaces[0].id]: [{ id: "welcome-feria", from: "agent", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
-  [spaces[1].id]: [{ id: "welcome-taller", from: "agent", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
+  [agentScopeKey(spaces[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
+  [agentScopeKey(spaces[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
+  [agentScopeKey(spaces[1].id, seedAgents[2].id)]: [{ id: "welcome-taller", from: "agent", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
 };
 
 function id() {
@@ -98,7 +137,9 @@ function emptyDraft(kind: IntentKind): Draft {
 
 export function Workbench() {
   const [spaceId, setSpaceId] = useState(spaces[0].id);
-  const [agentId, setAgentId] = useState(agents[0].id);
+  const [agentId, setAgentId] = useState(seedAgents[0].id);
+  const [agents, setAgents] = useState<Agent[]>(seedAgents);
+  const [agentChanges, setAgentChanges] = useState<AgentChange[]>([]);
   const [messages, setMessages] = useState<Record<string, Message[]>>(initialMessages);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [composer, setComposer] = useState("");
@@ -107,6 +148,9 @@ export function Workbench() {
   const [online, setOnline] = useState(true);
   const [notice, setNotice] = useState("Listo para trabajar");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioDraft, setStudioDraft] = useState<StudioDraft | null>(null);
+  const [studioConfirming, setStudioConfirming] = useState(false);
   const syncing = useRef(false);
 
   const synchronize = useCallback(async () => {
@@ -119,34 +163,58 @@ export function Workbench() {
     setNotice("Cargando registros en cola…");
     try {
       const items = await listOutbox();
-      const result = await drainOutbox(items, {
-        send: async (item: OutboxItem) => {
-          const controller = new AbortController();
-          const timeout = window.setTimeout(() => controller.abort(), 10_000);
-          try {
-            const response = await fetch(`${API_BASE}/api/v1/commands`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(item.command),
-              signal: controller.signal,
-            });
-            const body: unknown = await response.json().catch(() => null);
+      let confirmedFinancial = 0;
+      let confirmedControls = 0;
+      let deniedFinancial = 0;
+      let failed = 0;
+      // One ordered stream matters: an offline revocation must reach Rust before any command queued after it.
+      for (const item of items) {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 10_000);
+        try {
+          const control = item.kind === "agent_control";
+          const response = await fetch(`${API_BASE}${control ? "/api/v1/agent-controls" : "/api/v1/commands"}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(item.command),
+            signal: controller.signal,
+          });
+          const body: unknown = await response.json().catch(() => null);
+          if (control) {
             if (!response.ok) {
               const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
               throw new Error(detail);
             }
-            return body;
-          } finally {
-            window.clearTimeout(timeout);
+            await acknowledgeAgentControl<PersistedState>(item, validateControlAck(item, body));
+            confirmedControls += 1;
+          } else if (!response.ok && body && typeof body === "object" && "denial_receipt" in body) {
+            const receipt = validateDenialReceipt(item, body.denial_receipt);
+            await acknowledgeDeniedOutboxItem<PersistedState>(item, receipt);
+            deniedFinancial += 1;
+          } else {
+            if (!response.ok) {
+              const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
+              throw new Error(detail);
+            }
+            await acknowledgeOutboxItem<PersistedState>(item, validateAck(item, body));
+            confirmedFinancial += 1;
           }
-        },
-        acknowledge: (item, ack) => acknowledgeOutboxItem<PersistedState>(item, ack),
-        fail: (item, message) => markOutboxError<PersistedState>(item, message),
-      });
+        } catch (error) {
+          failed += 1;
+          const message = error instanceof Error ? error.message : "No se pudo sincronizar";
+          if (item.kind === "agent_control") await markAgentControlError<PersistedState>(item, message).catch(() => undefined);
+          else await markOutboxError<PersistedState>(item, message).catch(() => undefined);
+          break;
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      }
       const stored = await loadLocalState<PersistedState>();
       if (stored) {
-        setActivities(stored.activities);
-        setMessages({ ...initialMessages, ...stored.messages });
+        setActivities(stored.activities ?? []);
+        setMessages({ ...initialMessages, ...(stored.messages ?? {}) });
+        setAgents(stored.agents ?? seedAgents);
+        setAgentChanges(stored.agentChanges ?? []);
       }
       let diverged = false;
       for (const candidate of spaces) {
@@ -171,8 +239,10 @@ export function Workbench() {
         else if (record.status !== "in_sync") throw new Error("Estado de conciliación desconocido");
       }
       if (diverged) setNotice("Error de sincronización: los registros locales y remotos difieren. No se mezcló ni reemplazó dinero; revisa este espacio.");
-      else if (result.confirmed > 0) setNotice(`${result.confirmed} registro${result.confirmed === 1 ? "" : "s"} confirmado${result.confirmed === 1 ? "" : "s"} por el servidor`);
-      else if (result.failed > 0) setNotice("Error de sincronización. Tus registros siguen en cola; toca Reintentar.");
+      else if (deniedFinancial > 0) setNotice("El kernel rechazó un registro. Revisa su recibo para ajustar el permiso o límite.");
+      else if (confirmedControls > 0) setNotice(`${confirmedControls} cambio de control aplicado por el servidor`);
+      else if (confirmedFinancial > 0) setNotice(`${confirmedFinancial} registro${confirmedFinancial === 1 ? "" : "s"} confirmado${confirmedFinancial === 1 ? "" : "s"} por el servidor`);
+      else if (failed > 0) setNotice("Error de sincronización. Tus cambios siguen en cola; toca Reintentar.");
       else setNotice("Todo lo cargado está confirmado por el servidor");
     } catch (error) {
       setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. Los registros siguen guardados localmente.`);
@@ -189,6 +259,8 @@ export function Workbench() {
       if (state) {
         setActivities(state.activities ?? []);
         setMessages({ ...initialMessages, ...(state.messages ?? {}) });
+        setAgents(state.agents ?? seedAgents);
+        setAgentChanges(state.agentChanges ?? []);
       }
       if (navigator.onLine) void synchronize();
     }).catch(() => {
@@ -211,9 +283,11 @@ export function Workbench() {
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const availableAgents = agents.filter((agent) => agent.spaceId === spaceId);
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
-  const spaceMessages = messages[spaceId] ?? [];
+  const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
+  const spaceMessages = messages[messageScope] ?? [];
   const spaceActivities = activities.filter((activity) => activity.spaceId === spaceId).slice().reverse();
-  const pendingSync = activities.filter((activity) => activity.syncStatus !== "confirmed").length;
+  const pendingSync = activities.filter((activity) => activity.syncStatus !== "confirmed").length
+    + agentChanges.filter((change) => change.syncStatus !== "confirmed").length;
   const totalToday = useMemo(
     () => spaceActivities.filter((item) => item.kind === "sale" || item.kind === "payment").reduce((sum, item) => sum + item.amountClp, 0),
     [spaceActivities],
@@ -239,7 +313,7 @@ export function Workbench() {
     if (!text) return;
     setMessages((current) => ({
       ...current,
-      [spaceId]: [...(current[spaceId] ?? []), { id: id(), from: "person", body: text }],
+      [messageScope]: [...(current[messageScope] ?? []), { id: id(), from: "person", body: text }],
     }));
     propose(inferDraft(text));
     setComposer("");
@@ -262,6 +336,7 @@ export function Workbench() {
       ...draft,
       id: id(),
       spaceId,
+      agentAssignmentId: agent.id,
       amountClp,
       createdAt: new Date().toISOString(),
       receipt,
@@ -270,7 +345,7 @@ export function Workbench() {
     const nextActivities = [...activities, activity];
     const nextMessages = {
       ...messages,
-      [spaceId]: [...(messages[spaceId] ?? []), {
+      [messageScope]: [...(messages[messageScope] ?? []), {
         id: id(),
         from: "agent" as const,
         body: `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
@@ -291,9 +366,11 @@ export function Workbench() {
       confirmed_by: CONFIRMED_BY,
     };
     try {
-      await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages }, {
+      await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages, agents, agentChanges }, {
+        kind: "financial",
         id: receipt,
         spaceId,
+        assignmentId: agent.id,
         command,
         queuedAt: activity.createdAt,
       });
@@ -310,6 +387,101 @@ export function Workbench() {
       if (online) void synchronize();
     } catch {
       setNotice("Error de guardado local: no se agregó el movimiento. Revisa el almacenamiento y vuelve a intentar.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openStudio(existing: Agent | null) {
+    const selected = existing;
+    setStudioDraft(selected ? {
+      id: selected.id,
+      name: selected.name,
+      capabilities: [...selected.capabilities],
+      maxCommandClp: String(selected.maxCommandClp),
+      maxCommands: String(selected.maxCommands),
+    } : {
+      id: id(), name: "", capabilities: [], maxCommandClp: "100000", maxCommands: "20",
+    });
+    setStudioConfirming(false);
+    setStudioOpen(true);
+    setMenuOpen(false);
+  }
+
+  function toggleCapability(capability: Capability) {
+    if (!studioDraft) return;
+    setStudioDraft({
+      ...studioDraft,
+      capabilities: studioDraft.capabilities.includes(capability)
+        ? studioDraft.capabilities.filter((item) => item !== capability)
+        : [...studioDraft.capabilities, capability],
+    });
+    setStudioConfirming(false);
+  }
+
+  function previewControl() {
+    if (!studioDraft?.name.trim()) { setNotice("Ponle un nombre a esta asignación"); return; }
+    const maxCommandClp = parseClp(studioDraft.maxCommandClp);
+    const maxCommands = Number.parseInt(studioDraft.maxCommands, 10);
+    if (maxCommandClp <= 0 || !Number.isSafeInteger(maxCommands) || maxCommands <= 0) {
+      setNotice("Los dos límites deben ser números enteros mayores que cero");
+      return;
+    }
+    setStudioConfirming(true);
+  }
+
+  async function applyControl() {
+    if (!studioDraft || !studioConfirming || saving) return;
+    const maxCommandClp = parseClp(studioDraft.maxCommandClp);
+    const maxCommands = Number.parseInt(studioDraft.maxCommands, 10);
+    const changeId = id();
+    const nextAgent: Agent = {
+      id: studioDraft.id,
+      name: studioDraft.name.trim(),
+      role: roleFor(studioDraft.capabilities),
+      spaceId,
+      capabilities: studioDraft.capabilities,
+      maxCommandClp,
+      maxCommands,
+      syncStatus: "queued",
+    };
+    const nextAgents = [...agents.filter((item) => !(item.id === nextAgent.id && item.spaceId === spaceId)), nextAgent];
+    const change: AgentChange = { id: changeId, spaceId, assignmentId: nextAgent.id, syncStatus: "queued" };
+    const nextChanges = [...agentChanges, change];
+    const newScope = agentScopeKey(spaceId, nextAgent.id);
+    const nextScopedMessages = messages[newScope] ? messages : {
+      ...messages,
+      [newScope]: [{ id: id(), from: "agent" as const, body: `Esta conversación y mis recuerdos pertenecen solo a “${nextAgent.name}” dentro de “${space.name}”.` }],
+    };
+    const outbox: AgentControlOutboxItem = {
+      kind: "agent_control",
+      id: changeId,
+      spaceId,
+      assignmentId: nextAgent.id,
+      queuedAt: new Date().toISOString(),
+      command: {
+        idempotency_key: changeId,
+        space_id: spaceId,
+        agent_assignment_id: nextAgent.id,
+        confirmed_by: CONFIRMED_BY,
+        display_name: nextAgent.name,
+        capabilities: nextAgent.capabilities,
+        budget: { max_command_clp: maxCommandClp, max_commands: maxCommands },
+      },
+    };
+    setSaving(true);
+    try {
+      await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
+      setAgents(nextAgents);
+      setMessages(nextScopedMessages);
+      setAgentChanges(nextChanges);
+      setAgentId(nextAgent.id);
+      setStudioOpen(false);
+      setStudioConfirming(false);
+      setNotice(online ? "Control guardado localmente · aplicación en cola" : "Control guardado localmente · se aplicará cuando vuelva internet");
+      if (online) void synchronize();
+    } catch {
+      setNotice("No se guardó el control. Revisa el almacenamiento local y vuelve a intentar.");
     } finally {
       setSaving(false);
     }
@@ -338,7 +510,7 @@ export function Workbench() {
               <span className="agent-avatar">{item.name.charAt(0)}</span><span>{item.name}<small>{item.role}</small></span>
             </button>
           ))}
-          <button className="side-item quiet" type="button"><span aria-hidden="true">＋</span> Crear agente</button>
+          <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> Crear asignación</button>
         </div>
         <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola de carga</small></div>
       </aside>
@@ -347,12 +519,12 @@ export function Workbench() {
         <header className="mobile-header">
           <button className="icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Abrir espacios y agentes">☰</button>
           <button className="mobile-space" onClick={() => setMenuOpen(!menuOpen)}><strong>{space.name}</strong><small>{agent?.name}</small></button>
-          <button className="profile" aria-label="Abrir cuenta de María">MP</button>
+          <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label="Controlar permisos del agente">⚙</button>
         </header>
 
         <header className="conversation-head">
           <div><p className="eyebrow">{space.kind} · {agent?.role}</p><h1 id="page-title">{agent?.name}</h1></div>
-          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span><button className="profile" aria-label="Abrir cuenta de María">MP</button></div>
+          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span><button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button><button className="profile" aria-label="Abrir cuenta de María">MP</button></div>
         </header>
 
         <div className="thread" aria-live="polite">
@@ -368,6 +540,7 @@ export function Workbench() {
               {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}</span>}
               {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola</span>}
               {activity.syncStatus === "error" && <span>Error de sincronización: {activity.syncError ?? "no se pudo cargar"} <button type="button" onClick={() => void synchronize()}>Reintentar</button></span>}
+              {activity.syncStatus === "denied" && <span>Rechazado por el kernel · {activity.syncError} · recibo {activity.denialReceipt?.id.slice(-8)}. Ajusta el control y crea un registro nuevo.</span>}
             </article>
           ))}
           {spaceActivities.length === 0 && spaceMessages.length === 1 && (
@@ -396,7 +569,10 @@ export function Workbench() {
 
         <div className="composer-zone">
           <div className="quick-actions" aria-label="Acciones rápidas">
-            {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <button key={kind} onClick={() => propose(emptyDraft(kind))}>＋ {labels[kind]}</button>)}
+            {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => {
+              const allowed = agent?.capabilities.includes(requiredCapability[kind]) ?? false;
+              return <button key={kind} disabled={!allowed} title={allowed ? undefined : "Actívalo en Control de agentes"} onClick={() => propose(emptyDraft(kind))}>＋ {labels[kind]}</button>;
+            })}
           </div>
           <form className="composer" onSubmit={send}>
             <button type="button" className="composer-icon" aria-label="Adjuntar foto del cuaderno">＋</button>
@@ -408,6 +584,51 @@ export function Workbench() {
           <div className="save-status" role="status"><span className={online ? "status-dot" : "status-dot offline"} />{notice}<span>{totalToday > 0 ? `${formatClp(totalToday)} recibidos en este espacio` : "Tus espacios no mezclan datos"}</span></div>
         </div>
       </section>
+      {studioOpen && studioDraft && (
+        <div className="studio-backdrop" role="presentation">
+          <section className="agent-studio" role="dialog" aria-modal="true" aria-labelledby="studio-title">
+            <header className="studio-head">
+              <div><p className="eyebrow">{space.name}</p><h2 id="studio-title">Control de agentes</h2></div>
+              <button className="icon-button" type="button" aria-label="Cerrar Control de agentes" onClick={() => setStudioOpen(false)}>×</button>
+            </header>
+            <p className="studio-intro">Esta asignación solo vive en este espacio. Tú eliges qué puede proponer; Rust comprueba permisos y límites antes de guardar cada registro.</p>
+            <label className="studio-name">Nombre de esta asignación<input value={studioDraft.name} onChange={(event) => { setStudioDraft({ ...studioDraft, name: event.target.value }); setStudioConfirming(false); }} /></label>
+            <fieldset className="capability-list">
+              <legend>¿Qué puede registrar?</legend>
+              {capabilityCopy.map((capability) => (
+                <label key={capability.id}>
+                  <input type="checkbox" aria-label={capability.title} checked={studioDraft.capabilities.includes(capability.id)} onChange={() => toggleCapability(capability.id)} />
+                  <span><strong>{capability.title}</strong><small>{capability.detail}</small></span>
+                </label>
+              ))}
+            </fieldset>
+            <fieldset className="budget-fields">
+              <legend>Límites claros</legend>
+              <label>Máximo por cada registro (pesos)<input inputMode="numeric" value={studioDraft.maxCommandClp} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommandClp: event.target.value }); setStudioConfirming(false); }} /></label>
+              <label>Número total de registros<input inputMode="numeric" value={studioDraft.maxCommands} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value.replace(/[^0-9]/g, "") }); setStudioConfirming(false); }} /></label>
+            </fieldset>
+            {studioConfirming && (
+              <section className="control-preview" aria-live="polite">
+                <strong>Confirma el alcance</strong>
+                <p>“{studioDraft.name.trim()}” podrá {studioDraft.capabilities.length ? roleFor(studioDraft.capabilities).toLocaleLowerCase("es-CL") : "conversar, pero no registrar movimientos"} solo en “{space.name}”.</p>
+                <p>Cada registro tendrá un máximo de {formatClp(parseClp(studioDraft.maxCommandClp))}; después de {studioDraft.maxCommands} registros, el kernel negará el siguiente con un recibo.</p>
+                <p className="warning-copy">Quitar una opción revoca el permiso para todo comando nuevo, incluso si el cambio ocurre después de trabajar offline.</p>
+              </section>
+            )}
+            {agentChanges.filter((change) => change.spaceId === spaceId && change.assignmentId === studioDraft.id).slice(-2).map((change) => (
+              <p className={`control-status ${change.syncStatus}`} key={change.id}>
+                {change.syncStatus === "confirmed" ? `Aplicado por servidor · recibo ${change.remoteReceiptId?.slice(-8)}` : change.syncStatus === "error" ? `Error al aplicar: ${change.syncError}` : "Guardado localmente · aplicación en cola"}
+              </p>
+            ))}
+            <footer className="studio-actions">
+              <button className="secondary-button" type="button" onClick={() => setStudioOpen(false)}>Volver sin cambios</button>
+              {studioConfirming
+                ? <button className="primary-button" type="button" disabled={saving} onClick={() => void applyControl()}>{saving ? "Guardando…" : "Confirmar permisos y límites"}</button>
+                : <button className="primary-button" type="button" onClick={previewControl}>Revisar antes de aplicar</button>}
+            </footer>
+          </section>
+        </div>
+      )}
       {menuOpen && <button className="backdrop" aria-label="Cerrar menú" onClick={() => setMenuOpen(false)} />}
     </main>
   );

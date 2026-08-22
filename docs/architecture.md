@@ -6,7 +6,7 @@
 
 `BusinessProfile` y `FiscalProfile` son capacidades opcionales del espacio. Un `AgentProfile` puede reutilizarse, pero cada `AgentAssignment` crea un namespace independiente de memoria y grants.
 
-## Slice vertical de fase 2
+## Fundación offline de fase 2
 
 1. La persona revisa y confirma una ficha. El navegador crea UUID estables para propuesta, actividad y `idempotency_key`.
 2. IndexedDB escribe estado visible y comando de outbox en la misma transacción `strict`. Si IndexedDB no existe, un único envelope de `localStorage` conserva ambos; un fallo de escritura no agrega la actividad a la UI.
@@ -16,9 +16,20 @@
 6. El navegador valida versión, `space_id`, clave, payload económico, evento y recibo. En una transacción marca la actividad confirmada y luego elimina el item. Una interrupción antes de completar esa transacción deja el comando reintentable.
 7. `POST /api/v1/spaces/{space_id}/reconciliation` compara la secuencia de eventos confirmados del cliente con la de ese espacio. Responde `in_sync` o `diverged` y enumera faltantes/desconocidos; no descarga, fusiona ni sobrescribe actividad financiera.
 
+## Loop humano de fase 3: Control de agentes
+
+1. Agent Studio opera sobre una asignación elegida en el espacio activo. Crear y editar usan un UUID estable generado por el cliente; nombre, capacidades y dos presupuestos enteros se muestran antes de confirmar.
+2. El navegador escribe política visible, actividad de control y comando en la misma transacción de la outbox. Movimientos y controles comparten un orden durable por `queuedAt`: si una revocación se confirma offline, la API la recibe antes que un movimiento creado después. Una falla detiene el drenaje para preservar ese orden.
+3. `POST /api/v1/agent-controls` revalida nombre y presupuestos, calcula grants/revocaciones contra la política anterior y persiste el snapshot antes del ACK `rutbusiness.agent-control.ack.v1`. Un retry idéntico devuelve el mismo recibo; reutilizar su clave con otra política es conflicto.
+4. Para ejecutar, el kernel deriva una de cuatro capacidades desde el movimiento y busca exactamente `(space_id, agent_assignment_id)`. Luego comprueba `max_command_clp` y `max_commands`; ambos son enteros positivos. Solo una aceptación incrementa el contador.
+5. Falta de capacidad, monto excesivo o contador agotado produce un recibo de rechazo durable, estable al retry y accionable. El cliente valida todo el scope, lo guarda junto al movimiento y retira solo ese comando; corregir la política requiere crear un comando nuevo, no reinterpretar el rechazado.
+6. Conversación/memoria local usa la clave compuesta `space_id:agent_assignment_id`. El kernel mantiene namespaces equivalentes para memoria, cambios y rechazos. Los endpoints de lista exponen asignaciones solo bajo el espacio de ruta.
+
+Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en la conversación y código determinista aplica una de las cuatro operaciones existentes.
+
 ## Capas actuales
 
-- **Web/PWA:** React 19 + vinext, conversación, confirmación humana y estados locales/cola/ACK/error.
+- **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
 - **Runtime local:** `app/local-store.ts` y contrato puro probado en `app/sync-contract.ts`.
 - **Kernel Rust:** tipos, invariantes, grants, ledger append-only, aceptación idempotente y receipts, sin dependencia HTTP.
 - **API Rust:** Axum `/api/v1`, un mutex de proceso y snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
@@ -28,13 +39,15 @@
 
 - ACK: `rutbusiness.sync.ack.v1`, ligado a `space_id`, `idempotency_key`, evento aceptado y recibo.
 - Reconciliación: `rutbusiness.sync.reconcile.v1`, siempre bajo un `space_id` de ruta y respuesta.
-- Cada evento y recibo incluye `space_id`; grants son pares `(space_id, agent_assignment_id)`.
+- Cada evento y recibo incluye `space_id` y `agent_assignment_id`; capacidades, memoria y auditoría usan el par compuesto.
+- Las capacidades ejecutables son exactamente ventas, fiados, abonos y gastos. Los presupuestos son máximo CLP por comando y número total de comandos aceptados; no hay floats, periodos implícitos ni reloj de política.
+- Revocar afecta todo comando nuevo que el kernel evalúe después del cambio. Un retry conserva su decisión original por idempotencia.
 - Secuencia de ledger es monotónica por espacio; CLP se serializa como entero `i64`/`number` seguro y nunca float.
 - Errores no escriben eventos parciales. No existe update/delete ni resolución last-write-wins en el ledger.
 
 ## Límite durable preciso
 
-El reinicio probado abre el mismo archivo y devuelve el ACK idéntico sin duplicar el ledger. El archivo es una única copia local: no tolera pérdida/corrupción del volumen, dos procesos escritores, failover ni rollback externo del archivo. Por eso la UI dice “confirmado por servidor”, no “respaldado”. La API usa grants estáticos y CORS permisivo para este loop local; no es un límite de seguridad apto para red o piloto.
+El reinicio probado abre el mismo archivo y devuelve el ACK idéntico sin duplicar el ledger. El archivo es una única copia local: no tolera pérdida/corrupción del volumen, dos procesos escritores, failover ni rollback externo del archivo. Por eso la UI dice “confirmado por servidor”, no “respaldado”. La API siembra asignaciones demo y permite cambiar su política, pero aún usa CORS permisivo y no autentica a la persona para este loop local; no es un límite de seguridad apto para red o piloto.
 
 ## Evolución del monorepo
 

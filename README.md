@@ -4,7 +4,7 @@ Un espacio local-first para que cualquier persona organice sus negocios, proyect
 
 ## Estado
 
-Fases 1 y 2 ejecutables:
+Fases 1, 2 y 3 ejecutables:
 
 - experiencia web/PWA móvil y accesible;
 - múltiples espacios y agentes con contexto visible;
@@ -12,14 +12,18 @@ Fases 1 y 2 ejecutables:
 - guardado local y comando de outbox en una sola transacción IndexedDB;
 - reintento automático al volver la red y retiro de la cola solo después de validar un ACK `rutbusiness.sync.ack.v1` completo;
 - reconciliación por `space_id` que denuncia divergencia y nunca mezcla actividad financiera con last-write-wins;
-- kernel Rust con CLP entero, ledger append-only, grants por espacio, idempotencia ligada al comando y recibos estables;
-- API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder el ACK.
+- Agent Studio para crear o elegir una asignación dentro de un espacio, revisar en lenguaje humano sus cuatro capacidades acotadas y confirmar revocaciones y límites;
+- kernel Rust con CLP entero, ledger append-only, capacidades por `(space_id, agent_assignment_id)`, máximo entero por registro y número total de registros, todo aplicado antes de ejecutar;
+- recibos auditables e idempotentes para cambios de control, aceptaciones y rechazos; memoria y actividad separadas por espacio y asignación;
+- una cola local ordenada para movimientos y controles: una revocación offline llega al kernel antes de cualquier comando creado después de ella;
+- API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder cada ACK o rechazo durable.
 
 La confirmación remota de este slice significa que la API local persistió el evento en su archivo; no significa backup cloud. No hay réplica, restore ensayado, autenticación ni almacenamiento multiusuario. El proceso puede reiniciarse conservando idempotencia si vuelve a usar el mismo `RUTBUSINESS_DATA_FILE`; perder o corromper ese único archivo queda fuera de esta fase y se muestra como error, nunca como datos respaldados.
 
 ## Ejecutar el loop completo
 
 ```bash
+# Node 22 LTS (ver .node-version)
 npm install
 RUTBUSINESS_DATA_FILE=./rutbusiness-api-state.json cargo run -p rutbusiness-api
 ```
@@ -31,7 +35,9 @@ NEXT_PUBLIC_SYNC_API_URL=http://127.0.0.1:8080 npm run dev
 curl http://127.0.0.1:8080/health
 ```
 
-La API escucha solo en `127.0.0.1:8080`. Sus grants UUID son los dos espacios y tres agentes de demostración declarados en `crates/api/src/main.rs`. `rutbusiness-api-state.json` es estado operativo local, no un backup.
+La API escucha solo en `127.0.0.1:8080`. Los dos espacios y tres asignaciones iniciales se declaran en `crates/api/src/main.rs`; después, sus políticas se cambian mediante `/api/v1/agent-controls` y quedan en el snapshot durable. `rutbusiness-api-state.json` es estado operativo local, no un backup.
+
+El proyecto soporta Node `>=22.13 <23` y fija la versión reproducible en `.node-version`. Las versiones de Cloudflare/Vite y Wrangler están fijadas a la línea que instala el binario precompilado de `sharp`; no se desactivan scripts de instalación.
 
 ## Verificar
 
@@ -43,7 +49,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`npm test` cubre recarga de IndexedDB, aislamiento de colas por espacio, falla de red, ACK malformado o ajeno, interrupción antes del commit local y reintento online. También construye el artefacto Nitro/Vercel y verifica el SSR, el enrutamiento y los assets críticos de la PWA. Rust cubre entrega duplicada, conflicto de clave, separación de ledgers, reconciliación divergente y reinicio de API usando el mismo archivo.
+`npm test` cubre recarga de IndexedDB, cola mixta ordenada, aislamiento por espacio/asignación, memoria local namespaced, ACK y rechazo ajenos, interrupción y reintento online. También construye el artefacto Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre grants y revocación, presupuestos agotados, recibos de rechazo estables, retry duplicado, memoria/actividad aisladas, reconciliación y reinicio de API usando el mismo archivo.
 
 ## Desplegar la web en Vercel
 
@@ -62,7 +68,7 @@ curl -I https://URL-DEL-PREVIEW/sw.js
 vercel deploy --prod          # después de verificar el preview
 ```
 
-`NEXT_PUBLIC_SYNC_API_URL` se incorpora al bundle al construir y debe ser el origen HTTPS absoluto, sin ruta final, de un servicio que implemente `POST /api/v1/commands` y `POST /api/v1/spaces/{space_id}/reconciliation`, permita CORS desde el dominio web y conserve su `RUTBUSINESS_DATA_FILE`. La API actual escucha en loopback, así que alojarla por separado exige un host persistente con TLS/reverse proxy hacia ese proceso. Aun así mantiene grants estáticos, un único archivo y ninguna autenticación, réplica ni restauración: no es un backup cloud ni un límite de seguridad apto para producción.
+`NEXT_PUBLIC_SYNC_API_URL` se incorpora al bundle al construir y debe ser el origen HTTPS absoluto, sin ruta final, de un servicio que implemente `POST /api/v1/commands`, `POST /api/v1/agent-controls` y `POST /api/v1/spaces/{space_id}/reconciliation`, permita CORS desde el dominio web y conserve su `RUTBUSINESS_DATA_FILE`. La API actual escucha en loopback, así que alojarla por separado exige un host persistente con TLS/reverse proxy hacia ese proceso. Aun con políticas durables mantiene un único archivo y ninguna autenticación, réplica ni restauración: no es un backup cloud ni un límite de seguridad apto para producción.
 
 Si no existe ese servicio, no configures la variable. La PWA sigue funcionando local-first y muestra explícitamente que los registros quedan solo en el dispositivo, en vez de intentar silenciosamente el localhost de quien la visita. `.vercel`, `.env*`, tokens e identificadores de cuenta permanecen fuera de Git.
 

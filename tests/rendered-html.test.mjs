@@ -22,6 +22,7 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.match(html, /Feria del sábado/);
   assert.match(html, /¿Qué quieres hacer\?/);
   assert.match(html, /Antes de guardar algo/);
+  assert.match(html, /Controlar permisos/);
   assert.match(html, /manifest\.webmanifest/);
   assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
 });
@@ -40,6 +41,9 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.match(workbench, /Guardado localmente · carga en cola/);
   assert.match(workbench, /Confirmado por servidor/);
   assert.match(workbench, /Error de sincronización/);
+  assert.match(workbench, /Confirma el alcance/);
+  assert.match(workbench, /Rust comprueba permisos y límites/);
+  assert.match(workbench, /Guardado localmente · aplicación en cola/);
   assert.doesNotMatch(workbench, /pendiente de respaldo|se respaldará|datos respaldados/i);
   await assert.rejects(access(new URL("../app/_sites-preview", import.meta.url)));
 });

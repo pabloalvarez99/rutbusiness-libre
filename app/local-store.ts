@@ -1,12 +1,19 @@
-import { validateAck } from "./sync-contract.ts";
-import type { OutboxItem, SyncAck } from "./sync-contract.ts";
+import { validateAck, validateControlAck, validateDenialReceipt } from "./sync-contract.ts";
+import type {
+  AgentControlAck,
+  AgentControlOutboxItem,
+  DenialReceipt,
+  FinancialOutboxItem,
+  OutboxItem,
+  SyncAck,
+} from "./sync-contract.ts";
 
 const DATABASE = "rutbusiness-local-v1";
 const STATE_STORE = "state";
 const OUTBOX_STORE = "outbox";
 const FALLBACK_KEY = "rutbusiness.local.v2";
 
-type SyncState = "queued" | "confirmed" | "error";
+type SyncState = "queued" | "confirmed" | "error" | "denied";
 export type DurableActivity = {
   receipt: string;
   spaceId: string;
@@ -15,8 +22,13 @@ export type DurableActivity = {
   remoteEventId?: string;
   remoteReceiptId?: string;
   remoteSequence?: number;
+  denialReceipt?: DenialReceipt;
 };
 export type DurableState = { activities: DurableActivity[] };
+export type DurableAgentState = DurableState & {
+  agents: Array<{ id: string; spaceId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string }>;
+  agentChanges: Array<{ id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string }>;
+};
 type StoredState<T> = { key: "current"; value: T; updatedAt: string };
 type FallbackEnvelope<T> = { state: T | null; outbox: OutboxItem[] };
 
@@ -109,23 +121,27 @@ export async function enqueueLocalChange<T extends DurableState>(state: T, item:
   }
 }
 
+function orderedOutbox(items: OutboxItem[]): OutboxItem[] {
+  return items.slice().sort((left, right) => left.queuedAt.localeCompare(right.queuedAt) || left.id.localeCompare(right.id));
+}
+
 export async function listOutbox(spaceId?: string): Promise<OutboxItem[]> {
   if (!("indexedDB" in window)) {
     const items = readFallback<DurableState>().outbox;
-    return items.filter((item) => !spaceId || item.spaceId === spaceId);
+    return orderedOutbox(items.filter((item) => !spaceId || item.spaceId === spaceId));
   }
   const database = await openDatabase();
   try {
     const transaction = database.transaction(OUTBOX_STORE, "readonly");
     const store = transaction.objectStore(OUTBOX_STORE);
     const request = spaceId ? store.index("spaceId").getAll(spaceId) : store.getAll();
-    return await requestValue(request) as OutboxItem[];
+    return orderedOutbox(await requestValue(request) as OutboxItem[]);
   } finally {
     database.close();
   }
 }
 
-function confirmedState<T extends DurableState>(state: T, item: OutboxItem, ack: SyncAck): T {
+function confirmedState<T extends DurableState>(state: T, item: FinancialOutboxItem, ack: SyncAck): T {
   return {
     ...state,
     activities: state.activities.map((activity) => activity.receipt === item.id ? {
@@ -140,7 +156,7 @@ function confirmedState<T extends DurableState>(state: T, item: OutboxItem, ack:
 }
 
 /** Revalidates and atomically records confirmation before removing the durable command. */
-export async function acknowledgeOutboxItem<T extends DurableState>(item: OutboxItem, ack: SyncAck): Promise<void> {
+export async function acknowledgeOutboxItem<T extends DurableState>(item: FinancialOutboxItem, ack: SyncAck): Promise<void> {
   validateAck(item, ack);
   if (!("indexedDB" in window)) {
     const fallback = readFallback<T>();
@@ -160,7 +176,7 @@ export async function acknowledgeOutboxItem<T extends DurableState>(item: Outbox
       requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
       requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
     ]);
-    if (!stored || !queued) {
+    if (!stored || !queued || queued.kind === "agent_control") {
       transaction.abort();
       throw new Error("El registro ya no está en la cola local");
     }
@@ -173,7 +189,105 @@ export async function acknowledgeOutboxItem<T extends DurableState>(item: Outbox
   }
 }
 
-export async function markOutboxError<T extends DurableState>(item: OutboxItem, message: string): Promise<void> {
+export async function acknowledgeDeniedOutboxItem<T extends DurableState>(item: FinancialOutboxItem, receipt: DenialReceipt): Promise<void> {
+  validateDenialReceipt(item, receipt);
+  const update = (state: T): T => ({
+    ...state,
+    activities: state.activities.map((activity) => activity.receipt === item.id
+      ? { ...activity, syncStatus: "denied" as const, syncError: receipt.message, denialReceipt: receipt }
+      : activity),
+  });
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El registro ya no está en la cola local");
+    writeFallback({ state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
+    return;
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const outboxStore = transaction.objectStore(OUTBOX_STORE);
+    const [stored, queued] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
+    ]);
+    if (!stored || !queued || queued.kind === "agent_control") {
+      transaction.abort();
+      throw new Error("El registro ya no está en la cola local");
+    }
+    validateDenialReceipt(queued, receipt);
+    stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    outboxStore.delete(item.id);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+export async function acknowledgeAgentControl<T extends DurableAgentState>(item: AgentControlOutboxItem, ack: AgentControlAck): Promise<void> {
+  validateControlAck(item, ack);
+  const update = (state: T): T => ({
+    ...state,
+    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId
+      ? { ...agent, syncStatus: "confirmed" as const, syncError: undefined, remoteReceiptId: ack.receipt.id }
+      : agent),
+    agentChanges: state.agentChanges.map((change) => change.id === item.id
+      ? { ...change, syncStatus: "confirmed" as const, syncError: undefined, remoteReceiptId: ack.receipt.id }
+      : change),
+  });
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El cambio de control ya no está en la cola local");
+    writeFallback({ state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
+    return;
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const outboxStore = transaction.objectStore(OUTBOX_STORE);
+    const [stored, queued] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
+    ]);
+    if (!stored || !queued || queued.kind !== "agent_control") {
+      transaction.abort();
+      throw new Error("El cambio de control ya no está en la cola local");
+    }
+    validateControlAck(queued, ack);
+    stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    outboxStore.delete(item.id);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+export async function markAgentControlError<T extends DurableAgentState>(item: AgentControlOutboxItem, message: string): Promise<void> {
+  const update = (state: T): T => ({
+    ...state,
+    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId ? { ...agent, syncStatus: "error" as const, syncError: message } : agent),
+    agentChanges: state.agentChanges.map((change) => change.id === item.id ? { ...change, syncStatus: "error" as const, syncError: message } : change),
+  });
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    if (fallback.state) writeFallback({ ...fallback, state: update(fallback.state) });
+    return;
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(STATE_STORE);
+    const stored = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
+    if (stored) store.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+export async function markOutboxError<T extends DurableState>(item: FinancialOutboxItem, message: string): Promise<void> {
   const update = (state: T): T => ({
     ...state,
     activities: state.activities.map((activity) => activity.receipt === item.id ? { ...activity, syncStatus: "error" as const, syncError: message } : activity),
