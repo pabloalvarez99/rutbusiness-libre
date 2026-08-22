@@ -1,0 +1,13 @@
+{
+  "name": "RutBusiness",
+  "short_name": "RutBusiness",
+  "description": "Tus negocios, proyectos y agentes en un lugar tranquilo.",
+  "lang": "es-CL",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f3ed",
+  "theme_color": "#123f31",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

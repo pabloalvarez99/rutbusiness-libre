@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { access, readFile } from "node:fs/promises";
+import test from "node:test";
+
+async function render() {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  return worker.fetch(new Request("http://localhost/", { headers: { accept: "text/html" } }), {
+    ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) },
+  }, { waitUntil() {}, passThroughOnException() {} });
+}
+
+test("renders the RutBusiness local-first workspace", async () => {
+  const response = await render();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  const html = await response.text();
+  assert.match(html, /<title>RutBusiness — Tu trabajo, más simple<\/title>/i);
+  assert.match(html, /Feria del sábado/);
+  assert.match(html, /¿Qué quieres hacer\?/);
+  assert.match(html, /Antes de guardar algo/);
+  assert.match(html, /manifest\.webmanifest/);
+  assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
+});
+
+test("ships a scoped PWA and no disposable starter", async () => {
+  const [manifest, serviceWorker, packageJson] = await Promise.all([
+    readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"),
+    readFile(new URL("../public/sw.js", import.meta.url), "utf8"),
+    readFile(new URL("../package.json", import.meta.url), "utf8"),
+  ]);
+  assert.equal(JSON.parse(manifest).lang, "es-CL");
+  assert.match(serviceWorker, /request\.method !== "GET"/);
+  assert.match(serviceWorker, /origin !== self\.location\.origin/);
+  assert.doesNotMatch(packageJson, /react-loading-skeleton/);
+  await assert.rejects(access(new URL("../app/_sites-preview", import.meta.url)));
+});
