@@ -8,13 +8,13 @@
 
 ## Fundación offline de fase 2
 
-1. La persona revisa y confirma una ficha. El navegador crea UUID estables para propuesta, actividad y `idempotency_key`.
-2. IndexedDB escribe estado visible y comando de outbox en la misma transacción `strict`. Si IndexedDB no existe, un único envelope de `localStorage` conserva ambos; un fallo de escritura no agrega la actividad a la UI.
+1. La persona edita y confirma en la ficha final el tipo, monto CLP canónico y medio de pago. Solo se aceptan enteros inequívocos (`4500`, `4.500`, `4 500`); un fiado lleva `payment_method: null` y los demás movimientos requieren una elección explícita. El navegador crea UUID estables para propuesta, actividad y `idempotency_key`.
+2. IndexedDB escribe ese payload económico exacto en la actividad visible y el comando de outbox en la misma transacción `strict`. Si IndexedDB no existe, un único envelope de `localStorage` conserva ambos; un fallo de escritura no agrega la actividad a la UI.
 3. Al estar online, el navegador entrega cada comando en orden. Fallas de red, timeout, respuestas no JSON y ACK inválidos conservan el item y dejan un error reintentable.
 4. El kernel acepta una clave solo para el comando completo original. Una repetición idéntica devuelve el mismo evento y recibo; reutilizarla con otro payload o espacio produce conflicto.
 5. La API clona el estado, ejecuta, escribe JSON temporal, hace `fsync`, renombra atómicamente y sincroniza el directorio antes de publicar `rutbusiness.sync.ack.v1`. Una falla durable no cambia el engine vivo ni produce ACK.
-6. El navegador valida versión, `space_id`, clave, payload económico, evento y recibo. En una transacción marca la actividad confirmada y luego elimina el item. Una interrupción antes de completar esa transacción deja el comando reintentable.
-7. `POST /api/v1/spaces/{space_id}/reconciliation` compara la secuencia de eventos confirmados del cliente con la de ese espacio. Responde `in_sync` o `diverged` y enumera faltantes/desconocidos; no descarga, fusiona ni sobrescribe actividad financiera.
+6. El navegador valida versión, `space_id`, clave y la tupla económica completa (`kind`, `amount`, `payment_method`) tanto en evento como en recibo. En una transacción guarda ambos, marca la actividad confirmada y luego elimina el item. Una interrupción antes de completar esa transacción deja el comando reintentable.
+7. `POST /api/v1/spaces/{space_id}/reconciliation` compara la secuencia y la tupla económica de cada evento confirmado del cliente con la de ese espacio. Responde `in_sync` o `diverged` y enumera faltantes/desconocidos; no descarga, fusiona ni sobrescribe actividad financiera.
 
 ## Loop humano de fase 3: Control de agentes
 
@@ -37,10 +37,10 @@ Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en l
 
 ## Contratos e invariantes ejecutables
 
-- ACK: `rutbusiness.sync.ack.v1`, ligado a `space_id`, `idempotency_key`, evento aceptado y recibo.
-- Reconciliación: `rutbusiness.sync.reconcile.v1`, siempre bajo un `space_id` de ruta y respuesta.
+- ACK: `rutbusiness.sync.ack.v1`, ligado a `space_id`, `idempotency_key`; evento y recibo repiten exactamente tipo, CLP entero y medio de pago del comando.
+- Reconciliación: `rutbusiness.sync.reconcile.v1`, compara también asignación, tipo, CLP entero y medio de pago, siempre bajo un `space_id` de ruta y respuesta.
 - Cada evento y recibo incluye `space_id` y `agent_assignment_id`; capacidades, memoria y auditoría usan el par compuesto.
-- Las capacidades ejecutables son exactamente ventas, fiados, abonos y gastos. Los presupuestos son máximo CLP por comando y número total de comandos aceptados; no hay floats, periodos implícitos ni reloj de política.
+- Las capacidades ejecutables son exactamente ventas, fiados, abonos y gastos. Venta, abono y gasto requieren `efectivo`, `transferencia` u `otro`; fiado requiere ausencia de medio. Los presupuestos son máximo CLP por comando y número total de comandos aceptados; no hay floats, periodos implícitos ni reloj de política.
 - Revocar afecta todo comando nuevo que el kernel evalúe después del cambio. Un retry conserva su decisión original por idempotencia.
 - Secuencia de ledger es monotónica por espacio; CLP se serializa como entero `i64`/`number` seguro y nunca float.
 - Errores no escriben eventos parciales. No existe update/delete ni resolución last-write-wins en el ledger.

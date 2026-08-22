@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { beforeEach } from "node:test";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
@@ -19,6 +20,16 @@ const SPACE_B = "0195f000-0000-7000-8000-000000000002";
 const AGENT = "0195f000-0000-7000-8000-000000000101";
 const PERSON = "0195f000-0000-7000-8000-000000000201";
 let serial = 300;
+const contractFixture = JSON.parse(readFileSync(new URL("../fixtures/financial-contract.json", import.meta.url), "utf8")) as {
+  economic_case: {
+    kind: "sale";
+    amount: number;
+    payment_method: "efectivo";
+    mismatched_payment_method: "transferencia";
+    expected_events_after_retry: number;
+  };
+  malformed_ack_fields: string[];
+};
 
 class MemoryStorage implements Storage {
   #values = new Map<string, string>();
@@ -43,10 +54,11 @@ function item(spaceId = SPACE_A): FinancialOutboxItem {
       id: uuid(),
       space_id: spaceId,
       agent_assignment_id: AGENT,
-      kind: "sale",
+      kind: contractFixture.economic_case.kind,
       description: "Tomates",
-      amount: 4500,
+      amount: contractFixture.economic_case.amount,
       person: null,
+      payment_method: contractFixture.economic_case.payment_method,
       risk: "amber",
     },
     confirmed_by: PERSON,
@@ -69,6 +81,7 @@ function ackFor(queued: FinancialOutboxItem): SyncAck {
       amount: queued.command.proposal.amount,
       description: queued.command.proposal.description,
       person: queued.command.proposal.person,
+      payment_method: queued.command.proposal.payment_method,
       command_key: queued.id,
     },
     receipt: {
@@ -77,6 +90,9 @@ function ackFor(queued: FinancialOutboxItem): SyncAck {
       space_id: queued.spaceId,
       agent_assignment_id: queued.command.proposal.agent_assignment_id,
       ledger_event_id: eventId,
+      kind: queued.command.proposal.kind,
+      amount: queued.command.proposal.amount,
+      payment_method: queued.command.proposal.payment_method,
     },
   };
 }
@@ -87,7 +103,12 @@ type State = {
     spaceId: string;
     syncStatus: "queued" | "confirmed" | "error" | "denied";
     syncError?: string;
+    kind?: "sale" | "credit" | "payment" | "expense";
+    amountClp?: number;
+    paymentMethod?: "efectivo" | "transferencia" | "otro" | null;
     remoteEventId?: string;
+    remoteEvent?: SyncAck["accepted_event"];
+    remoteReceipt?: SyncAck["receipt"];
     denialReceipt?: DenialReceipt;
   }>;
 };
@@ -106,13 +127,26 @@ beforeEach(async () => {
   });
 });
 
-test("reload preserves one atomic local activity and its durable outbox command", async () => {
+test("reload preserves the exact reviewed economics and durable outbox command", async () => {
   const queued = item();
-  const state: State = { activities: [{ receipt: queued.id, spaceId: queued.spaceId, syncStatus: "queued" }] };
+  const state: State = { activities: [{
+    receipt: queued.id,
+    spaceId: queued.spaceId,
+    syncStatus: "queued",
+    kind: queued.command.proposal.kind,
+    amountClp: queued.command.proposal.amount,
+    paymentMethod: queued.command.proposal.payment_method,
+  }] };
   await enqueueLocalChange(state, queued);
 
   assert.deepEqual(await loadLocalState<State>(), state);
-  assert.deepEqual(await listOutbox(), [queued]);
+  const reloadedOutbox = await listOutbox();
+  assert.deepEqual(reloadedOutbox, [queued]);
+  assert.notEqual(reloadedOutbox[0].kind, "agent_control");
+  if (reloadedOutbox[0].kind !== "agent_control") {
+    assert.equal(reloadedOutbox[0].command.proposal.amount, 4_500);
+    assert.equal(reloadedOutbox[0].command.proposal.payment_method, "efectivo");
+  }
 });
 
 test("mismatched ACK cannot drain the item; a matching retry confirms it atomically", async () => {
@@ -122,6 +156,12 @@ test("mismatched ACK cannot drain the item; a matching retry confirms it atomica
 
   await assert.rejects(acknowledgeOutboxItem<State>(queued, mismatched as SyncAck), /no corresponde/);
   assert.equal((await listOutbox()).length, 1);
+  const wrongMethod = ackFor(queued);
+  wrongMethod.receipt.payment_method = contractFixture.economic_case.mismatched_payment_method;
+  await assert.rejects(acknowledgeOutboxItem<State>(queued, wrongMethod), /recibo remoto/);
+  assert.equal((await listOutbox()).length, contractFixture.economic_case.expected_events_after_retry);
+  assert.equal((await loadLocalState<State>())?.activities[0].syncStatus, "queued");
+  assert.ok(contractFixture.malformed_ack_fields.includes("receipt.payment_method"));
 
   const ack = ackFor(queued);
   await acknowledgeOutboxItem<State>(queued, ack);
@@ -129,6 +169,21 @@ test("mismatched ACK cannot drain the item; a matching retry confirms it atomica
   const reloaded = await loadLocalState<State>();
   assert.equal(reloaded?.activities[0].syncStatus, "confirmed");
   assert.equal(reloaded?.activities[0].remoteEventId, ack.accepted_event.id);
+  assert.deepEqual(reloaded?.activities[0].remoteEvent, ack.accepted_event);
+  assert.deepEqual(reloaded?.activities[0].remoteReceipt, ack.receipt);
+});
+
+test("fiado retains a null payment method through command, ACK, and receipt", () => {
+  const queued = item();
+  queued.command.proposal.kind = "credit";
+  queued.command.proposal.person = "Juan";
+  queued.command.proposal.payment_method = null;
+  const ack = ackFor(queued);
+  assert.equal(validateAck(queued, ack).accepted_event.payment_method, null);
+  assert.equal(ack.receipt.payment_method, null);
+  const silentlyDefaulted = ackFor(queued);
+  silentlyDefaulted.accepted_event.payment_method = "efectivo";
+  assert.throws(() => validateAck(queued, silentlyDefaulted), /evento aceptado/);
 });
 
 test("network failure, timeout, malformed response, and interrupted acknowledgement stay retryable", async () => {
@@ -208,7 +263,23 @@ test("ACK validator binds version, workspace, key, event, receipt, and financial
   }), /evento aceptado/);
   assert.throws(() => validateAck(queued, {
     ...ack,
+    accepted_event: { ...ack.accepted_event, kind: "expense" },
+  }), /evento aceptado/);
+  assert.throws(() => validateAck(queued, {
+    ...ack,
+    accepted_event: { ...ack.accepted_event, payment_method: "transferencia" },
+  }), /evento aceptado/);
+  assert.throws(() => validateAck(queued, {
+    ...ack,
     receipt: { ...ack.receipt, agent_assignment_id: uuid() },
+  }), /recibo remoto/);
+  assert.throws(() => validateAck(queued, {
+    ...ack,
+    receipt: { ...ack.receipt, kind: "expense" },
+  }), /recibo remoto/);
+  assert.throws(() => validateAck(queued, {
+    ...ack,
+    receipt: { ...ack.receipt, payment_method: "transferencia" },
   }), /recibo remoto/);
 });
 
@@ -292,7 +363,8 @@ test("a scoped denial receipt is persisted, removes only its command, and surviv
     id: uuid(), command_key: queued.id, space_id: queued.spaceId,
     agent_assignment_id: queued.command.proposal.agent_assignment_id,
     reason: "command_amount_exceeded", message: "Aumenta el límite o reduce el monto",
-    required_capability: "record_sales", max_command_clp: 1_000, remaining_commands: 2,
+    required_capability: "record_sales", kind: "sale", amount: 4_500, payment_method: "efectivo",
+    max_command_clp: 1_000, remaining_commands: 2,
   };
   assert.equal(validateDenialReceipt(queued, denial), denial);
   await acknowledgeDeniedOutboxItem<State>(queued, denial);
@@ -301,6 +373,7 @@ test("a scoped denial receipt is persisted, removes only its command, and surviv
   assert.equal(reloaded?.activities[0].syncStatus, "denied");
   assert.equal(reloaded?.activities[0].denialReceipt?.id, denial.id);
   assert.throws(() => validateDenialReceipt(queued, { ...denial, space_id: SPACE_B }), /otro comando/);
+  assert.throws(() => validateDenialReceipt(queued, { ...denial, payment_method: "transferencia" }), /otro comando/);
 });
 
 test("mixed financial and control outbox uses durable queue time, not random UUID order", async () => {

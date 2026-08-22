@@ -22,6 +22,8 @@ export type DurableActivity = {
   remoteEventId?: string;
   remoteReceiptId?: string;
   remoteSequence?: number;
+  remoteEvent?: SyncAck["accepted_event"];
+  remoteReceipt?: SyncAck["receipt"];
   denialReceipt?: DenialReceipt;
 };
 export type DurableState = { activities: DurableActivity[] };
@@ -151,6 +153,8 @@ function confirmedState<T extends DurableState>(state: T, item: FinancialOutboxI
       remoteEventId: ack.accepted_event.id,
       remoteReceiptId: ack.receipt.id,
       remoteSequence: ack.accepted_event.sequence,
+      remoteEvent: ack.accepted_event,
+      remoteReceipt: ack.receipt,
     } : activity),
   };
 }

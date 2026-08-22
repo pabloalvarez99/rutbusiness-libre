@@ -12,15 +12,18 @@ import {
   markOutboxError,
 } from "./local-store";
 import { agentScopeKey } from "./agent-scope";
+import { inferFinancialReview, parseClpInput } from "./financial-contract";
+import type { InferredFinancialReview } from "./financial-contract";
 import { RECONCILE_VERSION, validateAck, validateControlAck, validateDenialReceipt } from "./sync-contract";
 import type {
   AgentControlOutboxItem,
   Capability,
   ConfirmedCommand,
   DenialReceipt,
+  IntentKind,
+  PaymentMethod,
+  SyncAck,
 } from "./sync-contract";
-
-type IntentKind = "sale" | "credit" | "payment" | "expense";
 type Space = { id: string; name: string; kind: "negocio" | "proyecto" };
 type SyncState = "queued" | "confirmed" | "error" | "denied";
 type Agent = {
@@ -35,25 +38,26 @@ type Agent = {
   syncError?: string;
   remoteReceiptId?: string;
 };
-type Draft = {
-  kind: IntentKind;
-  description: string;
-  amount: string;
-  person: string;
-  paymentMethod: "efectivo" | "transferencia" | "otro";
-};
-type Activity = Draft & {
+type Draft = InferredFinancialReview;
+type Activity = {
   id: string;
   spaceId: string;
   agentAssignmentId: string;
+  kind: IntentKind;
+  description: string;
+  amount: string;
   amountClp: number;
+  person: string;
+  paymentMethod: PaymentMethod | null;
   createdAt: string;
   receipt: string;
-  syncStatus: "queued" | "confirmed" | "error";
+  syncStatus: SyncState;
   syncError?: string;
   remoteEventId?: string;
   remoteReceiptId?: string;
   remoteSequence?: number;
+  remoteEvent?: SyncAck["accepted_event"];
+  remoteReceipt?: SyncAck["receipt"];
   denialReceipt?: DenialReceipt;
 };
 type Message = { id: string; from: "person" | "agent"; body: string };
@@ -106,33 +110,18 @@ function id() {
   return crypto.randomUUID();
 }
 
-function parseClp(value: string) {
-  const digits = value.replace(/[^0-9]/g, "");
-  const amount = digits ? Number.parseInt(digits, 10) : 0;
-  return Number.isSafeInteger(amount) ? amount : 0;
-}
-
 function formatClp(value: number) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(value);
 }
 
-function inferDraft(text: string): Draft {
-  const normalized = text.toLocaleLowerCase("es-CL");
-  const kind: IntentKind = /fiad|debe|anota/.test(normalized)
-    ? "credit"
-    : /abon|pagó|pago de/.test(normalized)
-      ? "payment"
-      : /gast|compré|pagué/.test(normalized)
-        ? "expense"
-        : "sale";
-  const numericValues = [...text.matchAll(/(?:\$\s*)?(\d[\d.]*)/gu)].map((match) => match[1]);
-  const numeric = numericValues.length === 1 ? numericValues[0] : "";
-  const paymentMethod = /transfer/.test(normalized) ? "transferencia" : "efectivo";
-  return { kind, description: text.trim(), amount: numeric, person: "", paymentMethod };
-}
-
 function emptyDraft(kind: IntentKind): Draft {
-  return { kind, description: "", amount: "", person: "", paymentMethod: "efectivo" };
+  return {
+    kind,
+    description: "",
+    amount: "",
+    person: "",
+    paymentMethod: null,
+  };
 }
 
 export function Workbench() {
@@ -225,6 +214,10 @@ export function Workbench() {
             idempotency_key: activity.receipt,
             event_id: activity.remoteEventId,
             sequence: activity.remoteSequence,
+            agent_assignment_id: activity.agentAssignmentId,
+            kind: activity.kind,
+            amount: activity.amountClp,
+            payment_method: activity.paymentMethod ?? null,
           }));
         const response = await fetch(`${API_BASE}/api/v1/spaces/${candidate.id}/reconciliation`, {
           method: "POST",
@@ -315,29 +308,47 @@ export function Workbench() {
       ...current,
       [messageScope]: [...(current[messageScope] ?? []), { id: id(), from: "person", body: text }],
     }));
-    propose(inferDraft(text));
+    propose(inferFinancialReview(text));
     setComposer("");
   }
 
   async function confirm() {
     if (!draft || !agent || saving) return;
-    const amountClp = parseClp(draft.amount);
-    if (!draft.description.trim() || amountClp <= 0) {
-      setNotice("Falta una descripción y un monto mayor que cero");
+    if (!draft.kind) {
+      setNotice("Elige el tipo de movimiento antes de guardar");
+      return;
+    }
+    const amountResult = parseClpInput(draft.amount);
+    if (!draft.description.trim()) {
+      setNotice("Describe qué pasó antes de guardar");
+      return;
+    }
+    if (!amountResult.ok) {
+      setNotice(amountResult.error);
       return;
     }
     if ((draft.kind === "credit" || draft.kind === "payment") && !draft.person.trim()) {
       setNotice("Indica quién recibió el fiado o hizo el abono");
       return;
     }
+    if (draft.kind !== "credit" && !draft.paymentMethod) {
+      setNotice("Elige el medio de pago antes de guardar");
+      return;
+    }
+    const amountClp = amountResult.amount;
+    const paymentMethod = draft.kind === "credit" ? null : draft.paymentMethod;
     setSaving(true);
     const receipt = id();
     const activity: Activity = {
-      ...draft,
       id: id(),
       spaceId,
       agentAssignmentId: agent.id,
+      kind: draft.kind,
+      description: draft.description.trim(),
+      amount: String(amountClp),
       amountClp,
+      person: draft.person.trim(),
+      paymentMethod,
       createdAt: new Date().toISOString(),
       receipt,
       syncStatus: "queued",
@@ -361,6 +372,7 @@ export function Workbench() {
         description: draft.description.trim(),
         amount: amountClp,
         person: draft.person.trim() || null,
+        payment_method: paymentMethod,
         risk: "amber",
       },
       confirmed_by: CONFIRMED_BY,
@@ -421,10 +433,11 @@ export function Workbench() {
 
   function previewControl() {
     if (!studioDraft?.name.trim()) { setNotice("Ponle un nombre a esta asignación"); return; }
-    const maxCommandClp = parseClp(studioDraft.maxCommandClp);
-    const maxCommands = Number.parseInt(studioDraft.maxCommands, 10);
-    if (maxCommandClp <= 0 || !Number.isSafeInteger(maxCommands) || maxCommands <= 0) {
-      setNotice("Los dos límites deben ser números enteros mayores que cero");
+    const maxCommandResult = parseClpInput(studioDraft.maxCommandClp);
+    const maxCommands = /^[1-9][0-9]*$/u.test(studioDraft.maxCommands) ? Number(studioDraft.maxCommands) : 0;
+    if (!maxCommandResult.ok) { setNotice(`Máximo por registro: ${maxCommandResult.error}`); return; }
+    if (!Number.isSafeInteger(maxCommands) || maxCommands <= 0) {
+      setNotice("El número total de registros debe ser un entero mayor que cero");
       return;
     }
     setStudioConfirming(true);
@@ -432,8 +445,10 @@ export function Workbench() {
 
   async function applyControl() {
     if (!studioDraft || !studioConfirming || saving) return;
-    const maxCommandClp = parseClp(studioDraft.maxCommandClp);
-    const maxCommands = Number.parseInt(studioDraft.maxCommands, 10);
+    const maxCommandResult = parseClpInput(studioDraft.maxCommandClp);
+    const maxCommands = Number(studioDraft.maxCommands);
+    if (!maxCommandResult.ok || !Number.isSafeInteger(maxCommands) || maxCommands <= 0) return;
+    const maxCommandClp = maxCommandResult.amount;
     const changeId = id();
     const nextAgent: Agent = {
       id: studioDraft.id,
@@ -487,6 +502,9 @@ export function Workbench() {
     }
   }
 
+  const reviewAmount = draft ? parseClpInput(draft.amount) : null;
+  const studioMaxAmount = studioDraft ? parseClpInput(studioDraft.maxCommandClp) : null;
+
   return (
     <main className="shell">
       <aside className={`sidebar ${menuOpen ? "open" : ""}`} aria-label="Espacios y agentes">
@@ -537,6 +555,7 @@ export function Workbench() {
           {spaceActivities.map((activity) => (
             <article className={`sync-record ${activity.syncStatus}`} key={activity.id}>
               <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
+              <span>{activity.kind === "credit" ? "Sin medio de pago (fiado)" : `Medio: ${activity.paymentMethod ?? "no registrado"}`}</span>
               {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}</span>}
               {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola</span>}
               {activity.syncStatus === "error" && <span>Error de sincronización: {activity.syncError ?? "no se pudo cargar"} <button type="button" onClick={() => void synchronize()}>Reintentar</button></span>}
@@ -553,16 +572,32 @@ export function Workbench() {
 
           {draft && (
             <section className="proposal" aria-labelledby="proposal-title">
-              <div className="proposal-head"><span>ENTENDÍ ESTO</span><span className="risk">Requiere tu confirmación</span></div>
-              <h2 id="proposal-title">{labels[draft.kind]}</h2>
+              <div className="proposal-head"><span>REVISIÓN FINAL</span><span className="risk">Requiere tu confirmación</span></div>
+              <h2 id="proposal-title">Confirma el movimiento exacto</h2>
               <div className="proposal-grid">
+                <label>Tipo de movimiento
+                  <select value={draft.kind ?? ""} onChange={(event) => {
+                    const kind = event.target.value === "" ? null : event.target.value as IntentKind;
+                    setDraft({ ...draft, kind, kindIssue: undefined, paymentMethod: kind === "credit" ? null : draft.kind === "credit" ? null : draft.paymentMethod });
+                  }}>
+                    <option value="">Elige el tipo</option>
+                    {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <option key={kind} value={kind}>{labels[kind]}</option>)}
+                  </select>
+                  {(!draft.kind || draft.kindIssue) && <small className="field-error">{draft.kindIssue ?? "Elige el tipo de movimiento."}</small>}
+                </label>
                 <label>Qué pasó<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
-                <label>Monto en pesos<input inputMode="numeric" value={draft.amount} placeholder="$ 0" onChange={(event) => setDraft({ ...draft, amount: event.target.value })} /></label>
+                <label>Monto en pesos
+                  <input inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" onChange={(event) => setDraft({ ...draft, amount: event.target.value, amountIssue: undefined })} />
+                  {(draft.amountIssue || (reviewAmount && !reviewAmount.ok)) && <small className="field-error">{draft.amountIssue ?? (reviewAmount && !reviewAmount.ok ? reviewAmount.error : "")}</small>}
+                </label>
                 {(draft.kind === "credit" || draft.kind === "payment") && <label>Persona<input value={draft.person} placeholder="Nombre" onChange={(event) => setDraft({ ...draft, person: event.target.value })} /></label>}
-                <label>Medio<select value={draft.paymentMethod} onChange={(event) => setDraft({ ...draft, paymentMethod: event.target.value as Draft["paymentMethod"] })}><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select></label>
+                {draft.kind === "credit"
+                  ? <p className="field-readonly"><strong>Medio de pago</strong><span>No corresponde: queda fiado.</span></p>
+                  : <label>Medio de pago<select value={draft.paymentMethod ?? ""} onChange={(event) => setDraft({ ...draft, paymentMethod: event.target.value as PaymentMethod })}><option value="">Elige el medio</option><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select>{!draft.paymentMethod && <small className="field-error">Elige el medio de pago.</small>}</label>}
               </div>
+              {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
               <p className="proposal-note">Esto es un registro interno; no es una boleta tributaria.</p>
-              <div className="proposal-actions"><button className="secondary-button" onClick={() => setDraft(null)}>Cancelar</button><button className="primary-button" disabled={saving} onClick={confirm}>{saving ? "Guardando localmente…" : `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")}`}</button></div>
+              <div className="proposal-actions"><button className="secondary-button" onClick={() => setDraft(null)}>Cancelar</button><button className="primary-button" disabled={saving} onClick={confirm}>{saving ? "Guardando localmente…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
             </section>
           )}
         </div>
@@ -605,13 +640,13 @@ export function Workbench() {
             <fieldset className="budget-fields">
               <legend>Límites claros</legend>
               <label>Máximo por cada registro (pesos)<input inputMode="numeric" value={studioDraft.maxCommandClp} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommandClp: event.target.value }); setStudioConfirming(false); }} /></label>
-              <label>Número total de registros<input inputMode="numeric" value={studioDraft.maxCommands} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value.replace(/[^0-9]/g, "") }); setStudioConfirming(false); }} /></label>
+              <label>Número total de registros<input inputMode="numeric" value={studioDraft.maxCommands} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value }); setStudioConfirming(false); }} /></label>
             </fieldset>
             {studioConfirming && (
               <section className="control-preview" aria-live="polite">
                 <strong>Confirma el alcance</strong>
                 <p>“{studioDraft.name.trim()}” podrá {studioDraft.capabilities.length ? roleFor(studioDraft.capabilities).toLocaleLowerCase("es-CL") : "conversar, pero no registrar movimientos"} solo en “{space.name}”.</p>
-                <p>Cada registro tendrá un máximo de {formatClp(parseClp(studioDraft.maxCommandClp))}; después de {studioDraft.maxCommands} registros, el kernel negará el siguiente con un recibo.</p>
+                <p>Cada registro tendrá un máximo de {studioMaxAmount?.ok ? formatClp(studioMaxAmount.amount) : "un monto válido"}; después de {studioDraft.maxCommands} registros, el kernel negará el siguiente con un recibo.</p>
                 <p className="warning-copy">Quitar una opción revoca el permiso para todo comando nuevo, incluso si el cambio ocurre después de trabajar offline.</p>
               </section>
             )}

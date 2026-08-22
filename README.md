@@ -8,8 +8,8 @@ Fases 1, 2 y 3 ejecutables:
 
 - experiencia web/PWA móvil y accesible;
 - múltiples espacios y agentes con contexto visible;
-- venta, fiado, abono y gasto mediante preview y confirmación;
-- guardado local y comando de outbox en una sola transacción IndexedDB;
+- venta, fiado, abono y gasto mediante revisión final editable, CLP entero estricto y medio de pago explícito (sin medio para fiado);
+- guardado local y comando de outbox con el mismo payload económico en una sola transacción IndexedDB;
 - reintento automático al volver la red y retiro de la cola solo después de validar un ACK `rutbusiness.sync.ack.v1` completo;
 - reconciliación por `space_id` que denuncia divergencia y nunca mezcla actividad financiera con last-write-wins;
 - Agent Studio para crear o elegir una asignación dentro de un espacio, revisar en lenguaje humano sus cuatro capacidades acotadas y confirmar revocaciones y límites;
@@ -48,7 +48,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`npm test` cubre recarga de IndexedDB, cola mixta ordenada, aislamiento por espacio/asignación, memoria local namespaced, ACK y rechazo ajenos, interrupción y reintento online. También construye el artefacto Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre grants y revocación, presupuestos agotados, recibos de rechazo estables, retry duplicado, memoria/actividad aisladas, reconciliación y reinicio de API usando el mismo archivo.
+`npm test` cubre fixtures CLP compartidos con Rust, límites y formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, cola mixta ordenada, aislamiento por espacio/asignación, memoria local namespaced, ACK y rechazo ajenos, interrupción y reintento online. También construye el artefacto Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre grants y revocación, presupuestos agotados, recibos de rechazo estables, retry duplicado, memoria/actividad aisladas, reconciliación y reinicio de API usando el mismo archivo.
 
 ## Desplegar la web en Vercel
 

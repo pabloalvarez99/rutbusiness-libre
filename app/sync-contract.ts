@@ -3,6 +3,7 @@ export const RECONCILE_VERSION = "rutbusiness.sync.reconcile.v1";
 export const CONTROL_ACK_VERSION = "rutbusiness.agent-control.ack.v1";
 
 export type IntentKind = "sale" | "credit" | "payment" | "expense";
+export type PaymentMethod = "efectivo" | "transferencia" | "otro";
 
 export type ConfirmedCommand = {
   idempotency_key: string;
@@ -14,6 +15,7 @@ export type ConfirmedCommand = {
     description: string;
     amount: number;
     person: string | null;
+    payment_method: PaymentMethod | null;
     risk: "amber";
   };
   confirmed_by: string;
@@ -27,6 +29,9 @@ export type DenialReceipt = {
   reason: "missing_capability" | "command_amount_exceeded" | "command_budget_exhausted";
   message: string;
   required_capability: Capability;
+  kind: IntentKind;
+  amount: number;
+  payment_method: PaymentMethod | null;
   max_command_clp: number | null;
   remaining_commands: number | null;
 };
@@ -44,6 +49,7 @@ export type SyncAck = {
     amount: number;
     description: string;
     person: string | null;
+    payment_method: PaymentMethod | null;
     command_key: string;
   };
   receipt: {
@@ -52,6 +58,9 @@ export type SyncAck = {
     space_id: string;
     agent_assignment_id: string;
     ledger_event_id: string;
+    kind: IntentKind;
+    amount: number;
+    payment_method: PaymentMethod | null;
   };
 };
 
@@ -116,12 +125,27 @@ function isUuid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }
 
+function isIntentKind(value: unknown): value is IntentKind {
+  return value === "sale" || value === "credit" || value === "payment" || value === "expense";
+}
+
+function hasValidPaymentMethod(kind: IntentKind, value: unknown): value is PaymentMethod | null {
+  if (kind === "credit") return value === null;
+  return value === "efectivo" || value === "transferencia" || value === "otro";
+}
+
 /** An ACK is authority to remove exactly one item, so every binding is checked. */
 export function validateAck(item: FinancialOutboxItem, value: unknown): SyncAck {
   if (!isRecord(value) || value.protocol_version !== ACK_VERSION) throw new Error("ACK sin versión compatible");
   const event = value.accepted_event;
   const receipt = value.receipt;
   const command = item.command;
+  if (
+    !isIntentKind(command.proposal.kind)
+    || !Number.isSafeInteger(command.proposal.amount)
+    || command.proposal.amount <= 0
+    || !hasValidPaymentMethod(command.proposal.kind, command.proposal.payment_method)
+  ) throw new Error("El comando local tiene un monto, tipo o medio inválido");
   if (value.space_id !== item.spaceId || value.idempotency_key !== item.id) throw new Error("ACK no corresponde al registro en cola");
   if (!isRecord(event) || !isRecord(receipt)) throw new Error("ACK incompleto");
   if (
@@ -132,9 +156,13 @@ export function validateAck(item: FinancialOutboxItem, value: unknown): SyncAck 
     || event.agent_assignment_id !== command.proposal.agent_assignment_id
     || event.command_key !== item.id
     || event.kind !== command.proposal.kind
+    || !Number.isSafeInteger(event.amount)
+    || event.amount <= 0
     || event.amount !== command.proposal.amount
     || event.description !== command.proposal.description
     || event.person !== command.proposal.person
+    || event.payment_method !== command.proposal.payment_method
+    || !hasValidPaymentMethod(command.proposal.kind, event.payment_method)
   ) throw new Error("El evento aceptado no coincide con el registro local");
   if (
     !isUuid(receipt.id)
@@ -142,18 +170,30 @@ export function validateAck(item: FinancialOutboxItem, value: unknown): SyncAck 
     || receipt.agent_assignment_id !== command.proposal.agent_assignment_id
     || receipt.command_key !== item.id
     || receipt.ledger_event_id !== event.id
+    || receipt.kind !== command.proposal.kind
+    || receipt.amount !== command.proposal.amount
+    || receipt.payment_method !== command.proposal.payment_method
+    || !hasValidPaymentMethod(command.proposal.kind, receipt.payment_method)
   ) throw new Error("El recibo remoto no coincide con el evento aceptado");
   return value as SyncAck;
 }
 
 export function validateDenialReceipt(item: FinancialOutboxItem, value: unknown): DenialReceipt {
   if (!isRecord(value) || !isUuid(value.id) || !isUuid(value.command_key)) throw new Error("Recibo de rechazo incompleto");
+  const proposal = item.command.proposal;
+  if (
+    !isIntentKind(proposal.kind) || !Number.isSafeInteger(proposal.amount) || proposal.amount <= 0
+    || !hasValidPaymentMethod(proposal.kind, proposal.payment_method)
+  ) throw new Error("El comando local tiene un monto, tipo o medio inválido");
   const reasons = ["missing_capability", "command_amount_exceeded", "command_budget_exhausted"];
   if (
     value.command_key !== item.id || value.space_id !== item.spaceId
     || value.agent_assignment_id !== item.command.proposal.agent_assignment_id
     || !reasons.includes(String(value.reason)) || typeof value.message !== "string"
     || value.required_capability !== requiredCapability(item.command.proposal.kind)
+    || value.kind !== item.command.proposal.kind || value.amount !== item.command.proposal.amount
+    || value.payment_method !== item.command.proposal.payment_method
+    || !hasValidPaymentMethod(item.command.proposal.kind, value.payment_method)
     || (value.max_command_clp !== null && !Number.isSafeInteger(value.max_command_clp))
     || (value.remaining_commands !== null && !Number.isSafeInteger(value.remaining_commands))
   ) throw new Error("El recibo de rechazo corresponde a otro comando, agente o espacio");

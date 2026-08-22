@@ -1,0 +1,58 @@
+{
+  "accepted_amounts": [
+    { "input": "1", "amount": 1 },
+    { "input": "4500", "amount": 4500 },
+    { "input": "4.500", "amount": 4500 },
+    { "input": "4 500", "amount": 4500 },
+    { "input": "$ 4.500", "amount": 4500 },
+    { "input": "1.000.000", "amount": 1000000 },
+    { "input": "9.007.199.254.740.991", "amount": 9007199254740991 }
+  ],
+  "rejected_amounts": [
+    "",
+    "   ",
+    "0",
+    "000",
+    "-4500",
+    "+4500",
+    "4,500",
+    "4500,50",
+    "4,5",
+    "4500.5",
+    "4500.50",
+    "4500.00",
+    "4.50",
+    "4..500",
+    "4.500 000",
+    "04.500",
+    "04500",
+    "1 00",
+    "4  500",
+    "4.500 pesos",
+    "9007199254740992",
+    "9.007.199.254.740.992"
+  ],
+  "economic_case": {
+    "kind": "sale",
+    "amount": 4500,
+    "payment_method": "efectivo",
+    "mismatched_payment_method": "transferencia",
+    "expected_events_after_retry": 1
+  },
+  "malformed_ack_fields": [
+    "accepted_event.amount",
+    "accepted_event.kind",
+    "accepted_event.payment_method",
+    "receipt.kind",
+    "receipt.payment_method"
+  ],
+  "intent_cases": [
+    { "text": "Juan pagó lo que debe", "kind": "payment", "amount": "" },
+    { "text": "Anota un gasto", "kind": "expense", "amount": "" },
+    { "text": "Vendí tomates por 4.500 en efectivo", "kind": "sale", "amount": "4.500", "payment_method": "efectivo" },
+    { "text": "No fue una venta de 4500", "kind": null, "amount": "4500" },
+    { "text": "Vendí 4500 y después 300", "kind": "sale", "amount": "", "multiple_amounts": true },
+    { "text": "Registra 4500", "kind": null, "amount": "4500" },
+    { "text": "Quedó fiado por 4 500", "kind": "credit", "amount": "4 500", "payment_method": null }
+  ]
+}

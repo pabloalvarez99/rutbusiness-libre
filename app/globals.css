@@ -75,6 +75,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .proposal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
 .proposal label { color: var(--muted); display: grid; gap: 6px; font-size: 10px; font-weight: 700; }
 .proposal input, .proposal select { width: 100%; min-height: 48px; padding: 0 13px; border: 1px solid var(--line); border-radius: 10px; background: #faf9f5; font-size: 13px; }
+.field-error { color: #8b3426; font-size: 11px; font-weight: 650; line-height: 1.35; }
+.field-readonly { margin: 0; padding: 8px 2px; display: grid; gap: 7px; color: var(--muted); font-size: 11px; }
+.field-readonly strong { font-size: 10px; }
+.review-total { margin: 18px 0 0; padding: 14px; border-radius: 12px; background: #edf4ed; display: grid; gap: 4px; }
+.review-total span { color: var(--forest-2); font-size: 9px; font-weight: 850; letter-spacing: .1em; }
+.review-total strong { color: var(--ink); font: 500 20px var(--font-serif), serif; }
 .proposal-note { margin: 14px 0 0; color: var(--muted); font-size: 10px; }
 .proposal-actions { margin-top: 20px; display: flex; justify-content: flex-end; gap: 9px; }
 .primary-button, .secondary-button { min-height: 48px; padding: 0 18px; border-radius: 12px; font-size: 12px; font-weight: 800; }

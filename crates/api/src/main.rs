@@ -6,9 +6,9 @@ use axum::{
     routing::{get, post},
 };
 use rutbusiness_kernel::{
-    AgentAssignment, AgentAssignmentId, Budget, Capability, ConfirmedCommand, ControlCommand,
-    ControlReceipt, DenialReceipt, DomainError, Engine, ExecutionDecision, LedgerEvent, Receipt,
-    SpaceId,
+    AgentAssignment, AgentAssignmentId, Budget, Capability, Clp, ConfirmedCommand, ControlCommand,
+    ControlReceipt, DenialReceipt, DomainError, Engine, ExecutionDecision, IntentKind, LedgerEvent,
+    PaymentMethod, Receipt, SpaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -219,6 +219,10 @@ struct ReconcileEntry {
     idempotency_key: Uuid,
     event_id: Uuid,
     sequence: u64,
+    agent_assignment_id: AgentAssignmentId,
+    kind: IntentKind,
+    amount: Clp,
+    payment_method: Option<PaymentMethod>,
 }
 
 impl From<&LedgerEvent> for ReconcileEntry {
@@ -227,6 +231,10 @@ impl From<&LedgerEvent> for ReconcileEntry {
             idempotency_key: event.command_key,
             event_id: event.id,
             sequence: event.sequence,
+            agent_assignment_id: event.agent_assignment_id,
+            kind: event.kind,
+            amount: event.amount,
+            payment_method: event.payment_method,
         }
     }
 }
@@ -398,10 +406,31 @@ impl IntoResponse for ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rutbusiness_kernel::{Clp, IntentKind, Proposal};
+    use rutbusiness_kernel::Proposal;
 
     fn test_path() -> PathBuf {
         std::env::temp_dir().join(format!("rutbusiness-api-test-{}.json", Uuid::now_v7()))
+    }
+
+    #[derive(Deserialize)]
+    struct ContractFixtures {
+        economic_case: EconomicFixture,
+    }
+
+    #[derive(Deserialize)]
+    struct EconomicFixture {
+        kind: IntentKind,
+        amount: i64,
+        payment_method: PaymentMethod,
+        expected_events_after_retry: usize,
+    }
+
+    fn economic_fixture() -> EconomicFixture {
+        serde_json::from_str::<ContractFixtures>(include_str!(
+            "../../../fixtures/financial-contract.json"
+        ))
+        .unwrap()
+        .economic_case
     }
 
     fn control_command(
@@ -422,15 +451,17 @@ mod tests {
     }
 
     fn command(space: SpaceId, agent: AgentAssignmentId, key: Uuid) -> ConfirmedCommand {
+        let fixture = economic_fixture();
         ConfirmedCommand {
             idempotency_key: key,
             proposal: Proposal::new(
                 space,
                 agent,
-                IntentKind::Sale,
+                fixture.kind,
                 "Tomates",
-                Clp::positive(4_500).unwrap(),
+                Clp::positive(fixture.amount).unwrap(),
                 None,
+                Some(fixture.payment_method),
             )
             .unwrap(),
             confirmed_by: Uuid::now_v7(),
@@ -459,10 +490,22 @@ mod tests {
             json["receipt"]["ledger_event_id"],
             json["accepted_event"]["id"]
         );
+        assert_eq!(json["accepted_event"]["amount"], 4_500);
+        assert_eq!(json["accepted_event"]["kind"], "sale");
+        assert_eq!(json["accepted_event"]["payment_method"], "efectivo");
+        assert_eq!(json["receipt"]["amount"], json["accepted_event"]["amount"]);
+        assert_eq!(json["receipt"]["kind"], json["accepted_event"]["kind"]);
+        assert_eq!(
+            json["receipt"]["payment_method"],
+            json["accepted_event"]["payment_method"]
+        );
         let mut restarted = DurableEngine::open(path.clone()).unwrap();
         let retry = restarted.execute(command).unwrap();
         assert_eq!(first, retry);
-        assert_eq!(restarted.engine.ledger_for(space).len(), 1);
+        assert_eq!(
+            restarted.engine.ledger_for(space).len(),
+            economic_fixture().expected_events_after_retry
+        );
         fs::remove_file(path).unwrap();
     }
 
@@ -535,6 +578,32 @@ mod tests {
             response.missing_on_client[0].event_id,
             ack.accepted_event.id
         );
+        assert_eq!(response.missing_on_client[0].kind, IntentKind::Sale);
+        assert_eq!(response.missing_on_client[0].amount.value(), 4_500);
+        assert_eq!(
+            response.missing_on_client[0].payment_method,
+            Some(PaymentMethod::Efectivo)
+        );
+        let exact = ReconcileEntry::from(&ack.accepted_event);
+        let mut wrong_method = exact.clone();
+        wrong_method.payment_method = Some(PaymentMethod::Transferencia);
+        let mismatch = durable.reconcile(
+            space_a,
+            ReconcileRequest {
+                protocol_version: RECONCILE_VERSION.to_owned(),
+                accepted: vec![wrong_method],
+            },
+        );
+        assert_eq!(mismatch.status, ReconcileStatus::Diverged);
+        assert_eq!(mismatch.missing_on_client, vec![exact.clone()]);
+        let matching = durable.reconcile(
+            space_a,
+            ReconcileRequest {
+                protocol_version: RECONCILE_VERSION.to_owned(),
+                accepted: vec![exact],
+            },
+        );
+        assert_eq!(matching.status, ReconcileStatus::InSync);
         let other = durable.reconcile(
             space_b,
             ReconcileRequest {

@@ -1,18 +1,20 @@
 //! Deterministic domain kernel for RutBusiness.
 //! Models propose actions; only this kernel can validate policy and record facts.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub const MAX_SAFE_CLP: i64 = 9_007_199_254_740_991;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Clp(i64);
 
 impl Clp {
     pub fn positive(value: i64) -> Result<Self, DomainError> {
-        if value <= 0 {
+        if value <= 0 || value > MAX_SAFE_CLP {
             return Err(DomainError::InvalidAmount);
         }
         Ok(Self(value))
@@ -22,6 +24,49 @@ impl Clp {
     }
 }
 
+impl<'de> Deserialize<'de> for Clp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = i64::deserialize(deserializer)?;
+        Self::positive(value).map_err(de::Error::custom)
+    }
+}
+
+/// Mirrors the browser's documented whole-CLP parser for shared contract fixtures.
+pub fn parse_clp_input(value: &str) -> Result<Clp, DomainError> {
+    let mut input = value.trim();
+    if let Some(rest) = input.strip_prefix('$') {
+        input = rest.trim_start();
+    }
+    if input.is_empty() || input.contains([',', '-', '+']) {
+        return Err(DomainError::InvalidAmount);
+    }
+    let plain = input.bytes().all(|byte| byte.is_ascii_digit()) && !input.starts_with('0');
+    let grouped = |separator: char| {
+        let mut groups = input.split(separator);
+        let first = groups.next().unwrap_or_default();
+        !first.is_empty()
+            && first.len() <= 3
+            && !first.starts_with('0')
+            && first.bytes().all(|byte| byte.is_ascii_digit())
+            && groups
+                .all(|group| group.len() == 3 && group.bytes().all(|byte| byte.is_ascii_digit()))
+            && input.contains(separator)
+    };
+    let dotted = !input.contains(' ') && grouped('.');
+    let spaced = !input.contains('.') && grouped(' ');
+    if !plain && !dotted && !spaced {
+        return Err(DomainError::InvalidAmount);
+    }
+    let digits = input.replace(['.', ' '], "");
+    let amount = digits
+        .parse::<i64>()
+        .map_err(|_| DomainError::InvalidAmount)?;
+    Clp::positive(amount)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SpaceId(pub Uuid);
@@ -29,13 +74,22 @@ pub struct SpaceId(pub Uuid);
 #[serde(transparent)]
 pub struct AgentAssignmentId(pub Uuid);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentKind {
+    #[default]
     Sale,
     Credit,
     Payment,
     Expense,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentMethod {
+    Efectivo,
+    Transferencia,
+    Otro,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +140,7 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(max_command_clp: i64, max_commands: u64) -> Result<Self, DomainError> {
-        if max_command_clp <= 0 || max_commands == 0 {
+        if max_command_clp <= 0 || max_command_clp > MAX_SAFE_CLP || max_commands == 0 {
             return Err(DomainError::InvalidBudget);
         }
         Ok(Self {
@@ -123,6 +177,8 @@ pub struct Proposal {
     pub description: String,
     pub amount: Clp,
     pub person: Option<String>,
+    #[serde(default)]
+    pub payment_method: Option<PaymentMethod>,
     pub risk: Risk,
 }
 
@@ -134,6 +190,7 @@ impl Proposal {
         description: impl Into<String>,
         amount: Clp,
         person: Option<String>,
+        payment_method: Option<PaymentMethod>,
     ) -> Result<Self, DomainError> {
         let description = description.into().trim().to_owned();
         if description.is_empty() {
@@ -146,6 +203,7 @@ impl Proposal {
         {
             return Err(DomainError::MissingPerson);
         }
+        validate_payment_method(kind, payment_method)?;
         Ok(Self {
             id: Uuid::now_v7(),
             space_id,
@@ -154,6 +212,7 @@ impl Proposal {
             description,
             amount,
             person,
+            payment_method,
             risk: kind.risk(),
         })
     }
@@ -177,6 +236,8 @@ pub struct LedgerEvent {
     pub amount: Clp,
     pub description: String,
     pub person: Option<String>,
+    #[serde(default)]
+    pub payment_method: Option<PaymentMethod>,
     pub command_key: Uuid,
 }
 
@@ -188,6 +249,12 @@ pub struct Receipt {
     #[serde(default)]
     pub agent_assignment_id: AgentAssignmentId,
     pub ledger_event_id: Uuid,
+    #[serde(default)]
+    pub kind: IntentKind,
+    #[serde(default)]
+    pub amount: Clp,
+    #[serde(default)]
+    pub payment_method: Option<PaymentMethod>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +280,12 @@ pub struct DenialReceipt {
     pub reason: DenialReason,
     pub message: String,
     pub required_capability: Capability,
+    #[serde(default)]
+    pub kind: IntentKind,
+    #[serde(default)]
+    pub amount: Clp,
+    #[serde(default)]
+    pub payment_method: Option<PaymentMethod>,
     pub max_command_clp: Option<i64>,
     pub remaining_commands: Option<u64>,
 }
@@ -287,18 +360,44 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Fills assignment scope added in phase 3 when opening a phase-2 snapshot.
+    /// Fills fields introduced after phase 2 from each immutable original command.
     pub fn migrate_snapshot(&mut self) {
         for accepted in self.accepted.values_mut() {
-            let agent = accepted.command.proposal.agent_assignment_id;
-            accepted.result.event.agent_assignment_id = agent;
-            accepted.result.receipt.agent_assignment_id = agent;
-            if let Some(events) = self.ledger.get_mut(&accepted.command.proposal.space_id)
+            let proposal = &accepted.command.proposal;
+            accepted.result.event.agent_assignment_id = proposal.agent_assignment_id;
+            accepted.result.event.kind = proposal.kind;
+            accepted.result.event.amount = proposal.amount;
+            accepted.result.event.payment_method = proposal.payment_method;
+            accepted.result.receipt.agent_assignment_id = proposal.agent_assignment_id;
+            accepted.result.receipt.kind = proposal.kind;
+            accepted.result.receipt.amount = proposal.amount;
+            accepted.result.receipt.payment_method = proposal.payment_method;
+            if let Some(events) = self.ledger.get_mut(&proposal.space_id)
                 && let Some(event) = events
                     .iter_mut()
                     .find(|event| event.command_key == accepted.command.idempotency_key)
             {
-                event.agent_assignment_id = agent;
+                event.agent_assignment_id = proposal.agent_assignment_id;
+                event.kind = proposal.kind;
+                event.amount = proposal.amount;
+                event.payment_method = proposal.payment_method;
+            }
+        }
+        for denied in self.denied.values_mut() {
+            let proposal = &denied.command.proposal;
+            denied.receipt.kind = proposal.kind;
+            denied.receipt.amount = proposal.amount;
+            denied.receipt.payment_method = proposal.payment_method;
+            if let Some(receipts) = self
+                .denial_activity
+                .get_mut(&scope_key(proposal.space_id, proposal.agent_assignment_id))
+                && let Some(receipt) = receipts
+                    .iter_mut()
+                    .find(|receipt| receipt.command_key == denied.command.idempotency_key)
+            {
+                receipt.kind = proposal.kind;
+                receipt.amount = proposal.amount;
+                receipt.payment_method = proposal.payment_method;
             }
         }
     }
@@ -314,7 +413,7 @@ impl Engine {
                 display_name: "Agente".to_owned(),
                 capabilities: Capability::ALL.into_iter().collect(),
                 budget: Budget {
-                    max_command_clp: i64::MAX,
+                    max_command_clp: MAX_SAFE_CLP,
                     max_commands: u64::MAX,
                 },
                 executed_commands: 0,
@@ -449,6 +548,9 @@ impl Engine {
                 reason,
                 message,
                 required_capability: capability,
+                kind: proposal.kind,
+                amount: proposal.amount,
+                payment_method: proposal.payment_method,
                 max_command_clp,
                 remaining_commands,
             };
@@ -475,6 +577,7 @@ impl Engine {
             amount: proposal.amount,
             description: proposal.description.clone(),
             person: proposal.person.clone(),
+            payment_method: proposal.payment_method,
             command_key: command.idempotency_key,
         };
         let receipt = Receipt {
@@ -483,6 +586,9 @@ impl Engine {
             space_id: proposal.space_id,
             agent_assignment_id: proposal.agent_assignment_id,
             ledger_event_id: event.id,
+            kind: proposal.kind,
+            amount: proposal.amount,
+            payment_method: proposal.payment_method,
         };
         let result = AcceptedResult {
             event: event.clone(),
@@ -515,7 +621,7 @@ impl Engine {
     }
 
     fn validate_proposal(&self, proposal: &Proposal) -> Result<(), DomainError> {
-        if proposal.amount.value() <= 0 {
+        if proposal.amount.value() <= 0 || proposal.amount.value() > MAX_SAFE_CLP {
             return Err(DomainError::InvalidAmount);
         }
         if proposal.description.trim().is_empty() {
@@ -529,6 +635,7 @@ impl Engine {
         {
             return Err(DomainError::MissingPerson);
         }
+        validate_payment_method(proposal.kind, proposal.payment_method)?;
         if proposal.risk != proposal.kind.risk() {
             return Err(DomainError::InvalidRisk);
         }
@@ -603,6 +710,20 @@ fn scope_key(space: SpaceId, agent: AgentAssignmentId) -> String {
     format!("{}:{}", space.0, agent.0)
 }
 
+fn validate_payment_method(
+    kind: IntentKind,
+    payment_method: Option<PaymentMethod>,
+) -> Result<(), DomainError> {
+    if matches!(kind, IntentKind::Credit) {
+        if payment_method.is_some() {
+            return Err(DomainError::CreditHasPaymentMethod);
+        }
+    } else if payment_method.is_none() {
+        return Err(DomainError::MissingPaymentMethod);
+    }
+    Ok(())
+}
+
 fn capability_label(capability: Capability) -> &'static str {
     match capability {
         Capability::RecordSales => "anotar ventas",
@@ -620,6 +741,10 @@ pub enum DomainError {
     MissingDescription,
     #[error("fiados y abonos requieren una persona")]
     MissingPerson,
+    #[error("elige un medio de pago para este movimiento")]
+    MissingPaymentMethod,
+    #[error("un fiado no lleva medio de pago")]
+    CreditHasPaymentMethod,
     #[error("el riesgo declarado no corresponde al tipo de movimiento")]
     InvalidRisk,
     #[error("el agente no tiene el permiso necesario en este espacio")]
@@ -651,6 +776,7 @@ mod tests {
             "Tres kilos de tomate",
             Clp::positive(amount).unwrap(),
             None,
+            Some(PaymentMethod::Efectivo),
         )
         .unwrap()
     }
@@ -677,6 +803,100 @@ mod tests {
             proposal,
             confirmed_by: Uuid::now_v7(),
         }
+    }
+
+    #[derive(Deserialize)]
+    struct AmountFixtures {
+        accepted_amounts: Vec<AcceptedAmountFixture>,
+        rejected_amounts: Vec<String>,
+        economic_case: EconomicFixture,
+    }
+
+    #[derive(Deserialize)]
+    struct AcceptedAmountFixture {
+        input: String,
+        amount: i64,
+    }
+
+    #[derive(Deserialize)]
+    struct EconomicFixture {
+        kind: IntentKind,
+        amount: i64,
+        payment_method: PaymentMethod,
+        mismatched_payment_method: PaymentMethod,
+        expected_events_after_retry: usize,
+    }
+
+    fn contract_fixtures() -> AmountFixtures {
+        serde_json::from_str(include_str!("../../../fixtures/financial-contract.json")).unwrap()
+    }
+
+    #[test]
+    fn shared_clp_boundaries_match_the_browser_contract() {
+        let fixtures = contract_fixtures();
+        for fixture in fixtures.accepted_amounts {
+            assert_eq!(
+                parse_clp_input(&fixture.input).unwrap().value(),
+                fixture.amount,
+                "{}",
+                fixture.input
+            );
+        }
+        for input in fixtures.rejected_amounts {
+            assert_eq!(
+                parse_clp_input(&input),
+                Err(DomainError::InvalidAmount),
+                "{input}"
+            );
+        }
+        assert!(serde_json::from_str::<Clp>("4500.5").is_err());
+        assert!(serde_json::from_str::<Clp>("9007199254740992").is_err());
+        assert_eq!(Clp::positive(MAX_SAFE_CLP).unwrap().value(), MAX_SAFE_CLP);
+        assert_eq!(
+            Clp::positive(MAX_SAFE_CLP + 1),
+            Err(DomainError::InvalidAmount)
+        );
+    }
+
+    #[test]
+    fn payment_method_is_explicit_and_a_credit_has_none() {
+        let (space, agent) = ids();
+        assert_eq!(
+            Proposal::new(
+                space,
+                agent,
+                IntentKind::Sale,
+                "Venta",
+                Clp::positive(4_500).unwrap(),
+                None,
+                None,
+            ),
+            Err(DomainError::MissingPaymentMethod)
+        );
+        assert!(
+            Proposal::new(
+                space,
+                agent,
+                IntentKind::Credit,
+                "Fiado",
+                Clp::positive(4_500).unwrap(),
+                Some("Juan".to_owned()),
+                None,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            Proposal::new(
+                space,
+                agent,
+                IntentKind::Credit,
+                "Fiado",
+                Clp::positive(4_500).unwrap(),
+                Some("Juan".to_owned()),
+                Some(PaymentMethod::Efectivo),
+            ),
+            Err(DomainError::CreditHasPaymentMethod)
+        );
     }
 
     #[test]
@@ -832,19 +1052,39 @@ mod tests {
     }
 
     #[test]
-    fn retry_returns_exact_result_without_duplicate_money() {
+    fn retry_returns_exact_economic_result_and_payment_mismatch_conflicts() {
         let (space, agent) = ids();
         let mut engine = Engine::default();
         engine
             .configure(control(space, agent, &[Capability::RecordSales], 10_000, 2))
             .unwrap();
-        let command = command(sale(space, agent, 6_000));
+        let fixture = contract_fixtures().economic_case;
+        let mut proposal = sale(space, agent, fixture.amount);
+        proposal.kind = fixture.kind;
+        proposal.payment_method = Some(fixture.payment_method);
+        let command = command(proposal);
         let first = engine.execute(command.clone()).unwrap();
+        assert_eq!(first.event.kind, fixture.kind);
+        assert_eq!(first.event.amount.value(), fixture.amount);
+        assert_eq!(first.event.payment_method, Some(fixture.payment_method));
+        assert_eq!(first.receipt.kind, first.event.kind);
+        assert_eq!(first.receipt.amount, first.event.amount);
+        assert_eq!(first.receipt.payment_method, first.event.payment_method);
+
+        let mut mismatched = command.clone();
+        mismatched.proposal.payment_method = Some(fixture.mismatched_payment_method);
+        assert_eq!(
+            engine.execute(mismatched),
+            Err(DomainError::IdempotencyConflict)
+        );
         assert_eq!(engine.execute(command).unwrap(), first);
-        assert_eq!(engine.ledger_for(space).len(), 1);
+        assert_eq!(
+            engine.ledger_for(space).len(),
+            fixture.expected_events_after_retry
+        );
         assert_eq!(
             engine.assignment(space, agent).unwrap().executed_commands,
-            1
+            fixture.expected_events_after_retry as u64
         );
     }
 }
