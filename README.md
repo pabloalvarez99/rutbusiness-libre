@@ -48,7 +48,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`npm test` cubre fixtures CLP compartidos con Rust, límites y formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, cola mixta ordenada, aislamiento por espacio/asignación, memoria local namespaced, ACK y rechazo ajenos, interrupción y reintento online. También construye el artefacto Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre grants y revocación, presupuestos agotados, recibos de rechazo estables, retry duplicado, memoria/actividad aisladas, reconciliación y reinicio de API usando el mismo archivo.
+`npm test` cubre fixtures CLP compartidos con Rust, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust cubre contratos económicos estrictos, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo.
 
 ## Desplegar la web en Vercel
 

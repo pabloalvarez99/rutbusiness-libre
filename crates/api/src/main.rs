@@ -12,6 +12,7 @@ use rutbusiness_kernel::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
@@ -215,6 +216,7 @@ struct ControlAck {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct ReconcileEntry {
     idempotency_key: Uuid,
     event_id: Uuid,
@@ -240,9 +242,41 @@ impl From<&LedgerEvent> for ReconcileEntry {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReconcileRequest {
     protocol_version: String,
     accepted: Vec<ReconcileEntry>,
+}
+
+impl ReconcileRequest {
+    fn validate(&self) -> Result<(), ApiError> {
+        let mut keys = HashSet::new();
+        let mut events = HashSet::new();
+        let mut sequences = HashSet::new();
+        let mut previous_sequence = 0;
+        for entry in &self.accepted {
+            if (entry.kind == IntentKind::Credit) != entry.payment_method.is_none() {
+                return Err(ApiError::bad_request(
+                    "la conciliación contiene un medio de pago incompatible con el tipo",
+                ));
+            }
+            if entry.sequence == 0 || entry.sequence <= previous_sequence {
+                return Err(ApiError::bad_request(
+                    "la conciliación debe respetar una secuencia estrictamente creciente",
+                ));
+            }
+            if !keys.insert(entry.idempotency_key)
+                || !events.insert(entry.event_id)
+                || !sequences.insert(entry.sequence)
+            {
+                return Err(ApiError::bad_request(
+                    "la conciliación no acepta claves, eventos ni secuencias duplicadas",
+                ));
+            }
+            previous_sequence = entry.sequence;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -335,6 +369,7 @@ async fn reconcile(
             "versión de reconciliación no compatible",
         ));
     }
+    request.validate()?;
     Ok(Json(
         state
             .engine
@@ -613,6 +648,75 @@ mod tests {
         );
         assert_eq!(other.status, ReconcileStatus::InSync);
         assert!(durable.engine.ledger_for(space_b).is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reconciliation_rejects_bad_structure_sequence_and_duplicates_and_is_read_only() {
+        let path = test_path();
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+        let mut durable = DurableEngine::open(path.clone()).unwrap();
+        let ack = durable
+            .execute(command(space, agent, Uuid::now_v7()))
+            .unwrap();
+        let entry = ReconcileEntry::from(&ack.accepted_event);
+        let incompatible_payment = ReconcileRequest {
+            protocol_version: RECONCILE_VERSION.to_owned(),
+            accepted: vec![ReconcileEntry {
+                kind: IntentKind::Credit,
+                ..entry.clone()
+            }],
+        };
+        assert!(incompatible_payment.validate().is_err());
+        let duplicate_key = ReconcileEntry {
+            idempotency_key: entry.idempotency_key,
+            event_id: Uuid::now_v7(),
+            sequence: 2,
+            ..entry.clone()
+        };
+        let duplicate = ReconcileRequest {
+            protocol_version: RECONCILE_VERSION.to_owned(),
+            accepted: vec![entry.clone(), duplicate_key],
+        };
+        assert!(duplicate.validate().is_err());
+        let reversed = ReconcileRequest {
+            protocol_version: RECONCILE_VERSION.to_owned(),
+            accepted: vec![
+                ReconcileEntry {
+                    idempotency_key: Uuid::now_v7(),
+                    event_id: Uuid::now_v7(),
+                    sequence: 2,
+                    ..entry.clone()
+                },
+                entry.clone(),
+            ],
+        };
+        assert!(reversed.validate().is_err());
+        assert!(
+            serde_json::from_value::<ReconcileRequest>(serde_json::json!({
+                "protocol_version": RECONCILE_VERSION,
+                "accepted": [],
+                "silently_merge": true
+            }))
+            .is_err()
+        );
+
+        let before = serde_json::to_value(&durable.engine).unwrap();
+        let response = durable.reconcile(
+            space,
+            ReconcileRequest {
+                protocol_version: RECONCILE_VERSION.to_owned(),
+                accepted: vec![ReconcileEntry {
+                    event_id: Uuid::now_v7(),
+                    ..entry
+                }],
+            },
+        );
+        assert_eq!(response.status, ReconcileStatus::Diverged);
+        assert_eq!(response.missing_on_client.len(), 1);
+        assert_eq!(response.unknown_to_server.len(), 1);
+        assert_eq!(serde_json::to_value(&durable.engine).unwrap(), before);
         fs::remove_file(path).unwrap();
     }
 }

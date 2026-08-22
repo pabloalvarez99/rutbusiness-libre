@@ -9,9 +9,15 @@ import type {
 } from "./sync-contract.ts";
 
 const DATABASE = "rutbusiness-local-v1";
+const DATABASE_VERSION = 2;
 const STATE_STORE = "state";
 const OUTBOX_STORE = "outbox";
+const META_STORE = "meta";
 const FALLBACK_KEY = "rutbusiness.local.v2";
+const ORDINAL_KEY = "enqueue-ordinal";
+const DRAIN_PREFIX = "drain:";
+const FALLBACK_LOCK = "rutbusiness.local.v2.lock";
+export const LOCAL_CHANGE_CHANNEL = "rutbusiness.local-change.v1";
 
 type SyncState = "queued" | "confirmed" | "error" | "denied";
 export type DurableActivity = {
@@ -28,15 +34,49 @@ export type DurableActivity = {
 };
 export type DurableState = { activities: DurableActivity[] };
 export type DurableAgentState = DurableState & {
-  agents: Array<{ id: string; spaceId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string }>;
-  agentChanges: Array<{ id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string }>;
+  agents: Array<{
+    id: string;
+    spaceId: string;
+    syncStatus: SyncState;
+    syncError?: string;
+    remoteReceiptId?: string;
+    pendingChangeId?: string;
+  }>;
+  agentChanges: Array<{
+    id: string;
+    spaceId: string;
+    assignmentId: string;
+    syncStatus: SyncState;
+    syncError?: string;
+    remoteReceiptId?: string;
+  }>;
 };
 type StoredState<T> = { key: "current"; value: T; updatedAt: string };
-type FallbackEnvelope<T> = { state: T | null; outbox: OutboxItem[] };
+type CounterRecord = { key: typeof ORDINAL_KEY; value: number };
+type DrainCoordinator = {
+  key: string;
+  profileId: string;
+  ownerId: string | null;
+  fence: number;
+  expiresAt: number;
+  pending: boolean;
+};
+export type DrainLease = { profileId: string; ownerId: string; fence: number };
+export type DrainCompletion = "released" | "rerun" | "lost";
+type FallbackEnvelope<T> = {
+  state: T | null;
+  outbox: OutboxItem[];
+  nextEnqueueOrdinal: number;
+  coordinators: Record<string, DrainCoordinator>;
+};
+
+function hasIndexedDb(): boolean {
+  return typeof window !== "undefined" && "indexedDB" in window;
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, 1);
+    const request = indexedDB.open(DATABASE, DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(STATE_STORE)) database.createObjectStore(STATE_STORE, { keyPath: "key" });
@@ -44,6 +84,7 @@ function openDatabase(): Promise<IDBDatabase> {
         const outbox = database.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
         outbox.createIndex("spaceId", "spaceId", { unique: false });
       }
+      if (!database.objectStoreNames.contains(META_STORE)) database.createObjectStore(META_STORE, { keyPath: "key" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("No se pudo abrir IndexedDB"));
@@ -68,15 +109,163 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 
 function readFallback<T>(): FallbackEnvelope<T> {
   const raw = localStorage.getItem(FALLBACK_KEY);
-  return raw ? JSON.parse(raw) as FallbackEnvelope<T> : { state: null, outbox: [] };
+  if (!raw) return { state: null, outbox: [], nextEnqueueOrdinal: 0, coordinators: {} };
+  const parsed = JSON.parse(raw) as Partial<FallbackEnvelope<T>>;
+  const outbox = Array.isArray(parsed.outbox) ? parsed.outbox : [];
+  const maximumOrdinal = outbox.reduce(
+    (maximum, item) => Math.max(maximum, Number.isSafeInteger(item.enqueueOrdinal) ? Number(item.enqueueOrdinal) : 0),
+    0,
+  );
+  return {
+    state: parsed.state ?? null,
+    outbox,
+    nextEnqueueOrdinal: Math.max(parsed.nextEnqueueOrdinal ?? 0, maximumOrdinal),
+    coordinators: parsed.coordinators ?? {},
+  };
 }
 
 function writeFallback<T>(envelope: FallbackEnvelope<T>): void {
   localStorage.setItem(FALLBACK_KEY, JSON.stringify(envelope));
 }
 
+let fallbackTail: Promise<void> = Promise.resolve();
+
+async function withFallbackLock<T>(operation: () => Promise<T> | T): Promise<T> {
+  const lockManager = typeof navigator !== "undefined"
+    ? (navigator as Navigator & { locks?: { request<R>(name: string, callback: () => Promise<R> | R): Promise<R> } }).locks
+    : undefined;
+  if (lockManager) return lockManager.request(FALLBACK_LOCK, operation);
+
+  const previous = fallbackTail;
+  let release!: () => void;
+  fallbackTail = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
+
+function recordKey(value: unknown, fallback: string): string {
+  if (typeof value === "object" && value !== null) {
+    const candidate = value as Record<string, unknown>;
+    if (typeof candidate.receipt === "string") return `${String(candidate.spaceId)}:${candidate.receipt}`;
+    if (typeof candidate.id === "string" && typeof candidate.spaceId === "string") return `${candidate.spaceId}:${candidate.id}`;
+    if (typeof candidate.id === "string") return candidate.id;
+  }
+  return fallback;
+}
+
+function unionRecords<T>(current: T[], incoming: T[]): T[] {
+  const merged = current.slice();
+  const keys = new Set(current.map((value, index) => recordKey(value, JSON.stringify(value) || String(index))));
+  for (const [index, value] of incoming.entries()) {
+    const key = recordKey(value, JSON.stringify(value) || String(index));
+    if (!keys.has(key)) {
+      keys.add(key);
+      merged.push(value);
+    }
+  }
+  return merged;
+}
+
+function mergeMessages(current: unknown, incoming: unknown): unknown {
+  if (!current || typeof current !== "object" || !incoming || typeof incoming !== "object") return incoming ?? current;
+  const merged: Record<string, unknown> = { ...(incoming as Record<string, unknown>), ...(current as Record<string, unknown>) };
+  for (const [scope, values] of Object.entries(incoming as Record<string, unknown>)) {
+    const currentValues = (current as Record<string, unknown>)[scope];
+    if (Array.isArray(values) && Array.isArray(currentValues)) merged[scope] = unionRecords(currentValues, values);
+  }
+  return merged;
+}
+
+function mergeEnqueueState<T extends DurableState>(current: T | null, incoming: T, item: OutboxItem): T {
+  if (!current) return incoming;
+  const merged = { ...incoming, ...current } as T;
+  merged.activities = unionRecords(current.activities, incoming.activities) as T["activities"];
+
+  const mergedRecord = merged as unknown as Record<string, unknown>;
+  const currentRecord = current as unknown as Record<string, unknown>;
+  const incomingRecord = incoming as unknown as Record<string, unknown>;
+  if ("messages" in incomingRecord || "messages" in currentRecord) {
+    mergedRecord.messages = mergeMessages(currentRecord.messages, incomingRecord.messages);
+  }
+  if (Array.isArray(currentRecord.agentChanges) && Array.isArray(incomingRecord.agentChanges)) {
+    mergedRecord.agentChanges = unionRecords(currentRecord.agentChanges, incomingRecord.agentChanges);
+  }
+  if (Array.isArray(currentRecord.agents) && Array.isArray(incomingRecord.agents)) {
+    const agents = unionRecords(currentRecord.agents, incomingRecord.agents);
+    if (item.kind === "agent_control") {
+      const replacement = incomingRecord.agents.find((value) => {
+        const agent = value as Record<string, unknown>;
+        return agent.id === item.assignmentId && agent.spaceId === item.spaceId;
+      });
+      if (replacement) {
+        const index = agents.findIndex((value) => {
+          const agent = value as Record<string, unknown>;
+          return agent.id === item.assignmentId && agent.spaceId === item.spaceId;
+        });
+        if (index >= 0) agents[index] = replacement;
+        else agents.push(replacement);
+      }
+    }
+    mergedRecord.agents = agents;
+  }
+  return merged;
+}
+
+function mergePersistedState<T extends DurableState>(current: T | null, incoming: T): T {
+  if (!current) return incoming;
+  const merged = { ...current, ...incoming } as T;
+  const incomingByReceipt = new Map(incoming.activities.map((activity) => [activity.receipt, activity]));
+  merged.activities = unionRecords(current.activities, incoming.activities).map((activity) => {
+    const prior = current.activities.find((candidate) => candidate.receipt === activity.receipt);
+    const next = incomingByReceipt.get(activity.receipt);
+    if (prior?.syncStatus === "confirmed" || prior?.syncStatus === "denied") return prior;
+    return next ?? activity;
+  }) as T["activities"];
+  const currentRecord = current as unknown as Record<string, unknown>;
+  const incomingRecord = incoming as unknown as Record<string, unknown>;
+  if ("messages" in incomingRecord || "messages" in currentRecord) {
+    (merged as unknown as Record<string, unknown>).messages = mergeMessages(currentRecord.messages, incomingRecord.messages);
+  }
+  return merged;
+}
+
+function isTerminalChange(state: DurableState, item: OutboxItem): boolean {
+  if (item.kind === "agent_control") {
+    const agentState = state as Partial<DurableAgentState>;
+    return agentState.agentChanges?.some((change) => change.id === item.id && change.syncStatus === "confirmed") ?? false;
+  }
+  return state.activities.some((activity) => activity.receipt === item.id && (activity.syncStatus === "confirmed" || activity.syncStatus === "denied"));
+}
+
+function coordinatorKey(profileId: string): string {
+  return `${DRAIN_PREFIX}${profileId}`;
+}
+
+function markCoordinatorPending(store: IDBObjectStore, profileId: string): Promise<void> {
+  return requestValue(store.get(coordinatorKey(profileId)) as IDBRequest<DrainCoordinator | undefined>).then((record) => {
+    store.put(record
+      ? { ...record, pending: true }
+      : { key: coordinatorKey(profileId), profileId, ownerId: null, fence: 0, expiresAt: 0, pending: true } satisfies DrainCoordinator);
+  });
+}
+
+function itemProfileId(item: OutboxItem): string {
+  return item.command.confirmed_by;
+}
+
+function announceLocalChange(type: "enqueue" | "state"): void {
+  if (typeof window === "undefined" || !("BroadcastChannel" in window)) return;
+  const channel = new BroadcastChannel(LOCAL_CHANGE_CHANNEL);
+  channel.postMessage({ type });
+  channel.close();
+}
+
 export async function loadLocalState<T>(): Promise<T | null> {
-  if (!("indexedDB" in window)) return readFallback<T>().state;
+  if (!hasIndexedDb()) return readFallback<T>().state;
   const database = await openDatabase();
   try {
     const transaction = database.transaction(STATE_STORE, "readonly");
@@ -87,57 +276,150 @@ export async function loadLocalState<T>(): Promise<T | null> {
   }
 }
 
-/** Saves non-financial UI state; it never manufactures or requeues an outbox item. */
+/** Saves UI state without requeuing commands and never demotes terminal activity. */
 export async function persistLocalState<T extends DurableState>(state: T): Promise<void> {
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    writeFallback({ ...fallback, state });
+  if (!hasIndexedDb()) {
+    await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      writeFallback({ ...fallback, state: mergePersistedState(fallback.state, state) });
+    });
     return;
   }
   const database = await openDatabase();
   try {
     const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
-    transaction.objectStore(STATE_STORE).put({ key: "current", value: state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    const store = transaction.objectStore(STATE_STORE);
+    const current = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
+    store.put({ key: "current", value: mergePersistedState(current?.value ?? null, state), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
     await transactionDone(transaction);
   } finally {
     database.close();
   }
 }
 
-/** Commits the visible activity and its stable command in one durable transaction. */
-export async function enqueueLocalChange<T extends DurableState>(state: T, item: OutboxItem): Promise<void> {
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    const outbox = [...fallback.outbox.filter((candidate) => candidate.id !== item.id), item];
-    writeFallback({ state, outbox });
-    return;
+/**
+ * Transactional read-modify-write: a stale tab adds its own normalized records
+ * instead of replacing records committed by another tab. The command receives
+ * its durable monotonic ordinal in the same transaction.
+ */
+export async function enqueueLocalChange<T extends DurableState>(state: T, item: OutboxItem): Promise<T> {
+  let committed: T;
+  if (!hasIndexedDb()) {
+    committed = await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      let nextOrdinal = fallback.nextEnqueueOrdinal;
+      for (const legacy of fallback.outbox.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
+        nextOrdinal += 1;
+        legacy.enqueueOrdinal = nextOrdinal;
+      }
+      const merged = mergeEnqueueState(fallback.state, state, item);
+      const existing = fallback.outbox.find((candidate) => candidate.id === item.id);
+      const ordinal = existing?.enqueueOrdinal ?? nextOrdinal + 1;
+      const queued = existing ?? { ...item, enqueueOrdinal: ordinal };
+      const outbox = isTerminalChange(merged, item)
+        ? fallback.outbox.filter((candidate) => candidate.id !== item.id)
+        : [...fallback.outbox.filter((candidate) => candidate.id !== item.id), queued];
+      const profileId = itemProfileId(item);
+      const key = coordinatorKey(profileId);
+      const coordinator = fallback.coordinators[key];
+      const coordinators = {
+        ...fallback.coordinators,
+        [key]: coordinator
+          ? { ...coordinator, pending: true }
+          : { key, profileId, ownerId: null, fence: 0, expiresAt: 0, pending: true },
+      };
+      writeFallback({
+        state: merged,
+        outbox,
+        nextEnqueueOrdinal: Math.max(nextOrdinal, ordinal),
+        coordinators,
+      });
+      return merged;
+    });
+  } else {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+      const stateStore = transaction.objectStore(STATE_STORE);
+      const outboxStore = transaction.objectStore(OUTBOX_STORE);
+      const metaStore = transaction.objectStore(META_STORE);
+      const [stored, existingItems, counter] = await Promise.all([
+        requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+        requestValue(outboxStore.getAll() as IDBRequest<OutboxItem[]>),
+        requestValue(metaStore.get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+      ]);
+      let nextOrdinal = Math.max(
+        counter?.value ?? 0,
+        ...existingItems.map((candidate) => Number.isSafeInteger(candidate.enqueueOrdinal) ? Number(candidate.enqueueOrdinal) : 0),
+      );
+      // All legacy commands predate this enqueue. Normalize them first so a
+      // post-upgrade command can never jump ahead of an old outbox record.
+      for (const legacy of existingItems.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
+        nextOrdinal += 1;
+        legacy.enqueueOrdinal = nextOrdinal;
+        outboxStore.put(legacy);
+      }
+      const existing = existingItems.find((candidate) => candidate.id === item.id);
+      committed = mergeEnqueueState(stored?.value ?? null, state, item);
+      stateStore.put({ key: "current", value: committed, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+      if (!existing && !isTerminalChange(committed, item)) {
+        nextOrdinal += 1;
+        outboxStore.put({ ...item, enqueueOrdinal: nextOrdinal });
+      }
+      if (nextOrdinal !== (counter?.value ?? 0)) metaStore.put({ key: ORDINAL_KEY, value: nextOrdinal } satisfies CounterRecord);
+      await markCoordinatorPending(metaStore, itemProfileId(item));
+      await transactionDone(transaction);
+    } finally {
+      database.close();
+    }
   }
-  const database = await openDatabase();
-  try {
-    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
-    transaction.objectStore(STATE_STORE).put({ key: "current", value: state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
-    transaction.objectStore(OUTBOX_STORE).put(item);
-    await transactionDone(transaction);
-  } finally {
-    database.close();
-  }
+  announceLocalChange("enqueue");
+  return committed;
 }
 
 function orderedOutbox(items: OutboxItem[]): OutboxItem[] {
-  return items.slice().sort((left, right) => left.queuedAt.localeCompare(right.queuedAt) || left.id.localeCompare(right.id));
+  return items.slice().sort((left, right) => Number(left.enqueueOrdinal) - Number(right.enqueueOrdinal));
+}
+
+async function normalizeIndexedOutbox(transaction: IDBTransaction): Promise<OutboxItem[]> {
+  const outboxStore = transaction.objectStore(OUTBOX_STORE);
+  const metaStore = transaction.objectStore(META_STORE);
+  const [items, counter] = await Promise.all([
+    requestValue(outboxStore.getAll() as IDBRequest<OutboxItem[]>),
+    requestValue(metaStore.get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+  ]);
+  let next = Math.max(counter?.value ?? 0, ...items.map((item) => Number.isSafeInteger(item.enqueueOrdinal) ? Number(item.enqueueOrdinal) : 0));
+  // Legacy v1 records did not contain enough information to reconstruct ties.
+  // queuedAt is the only historical ordering fact; UUIDs are intentionally not
+  // used. Every v2 enqueue gets a unique transactional ordinal.
+  for (const item of items.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
+    next += 1;
+    item.enqueueOrdinal = next;
+    outboxStore.put(item);
+  }
+  if (next !== (counter?.value ?? 0)) metaStore.put({ key: ORDINAL_KEY, value: next } satisfies CounterRecord);
+  return items;
 }
 
 export async function listOutbox(spaceId?: string): Promise<OutboxItem[]> {
-  if (!("indexedDB" in window)) {
-    const items = readFallback<DurableState>().outbox;
-    return orderedOutbox(items.filter((item) => !spaceId || item.spaceId === spaceId));
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      let next = fallback.nextEnqueueOrdinal;
+      for (const item of fallback.outbox.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
+        next += 1;
+        item.enqueueOrdinal = next;
+      }
+      if (next !== fallback.nextEnqueueOrdinal) writeFallback({ ...fallback, nextEnqueueOrdinal: next });
+      return orderedOutbox(fallback.outbox.filter((item) => !spaceId || item.spaceId === spaceId));
+    });
   }
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(OUTBOX_STORE, "readonly");
-    const store = transaction.objectStore(OUTBOX_STORE);
-    const request = spaceId ? store.index("spaceId").getAll(spaceId) : store.getAll();
-    return orderedOutbox(await requestValue(request) as OutboxItem[]);
+    const transaction = database.transaction([OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+    const items = await normalizeIndexedOutbox(transaction);
+    await transactionDone(transaction);
+    return orderedOutbox(items.filter((item) => !spaceId || item.spaceId === spaceId));
   } finally {
     database.close();
   }
@@ -146,7 +428,7 @@ export async function listOutbox(spaceId?: string): Promise<OutboxItem[]> {
 function confirmedState<T extends DurableState>(state: T, item: FinancialOutboxItem, ack: SyncAck): T {
   return {
     ...state,
-    activities: state.activities.map((activity) => activity.receipt === item.id ? {
+    activities: state.activities.map((activity) => activity.receipt === item.id && activity.syncStatus !== "denied" ? {
       ...activity,
       syncStatus: "confirmed" as const,
       syncError: undefined,
@@ -159,17 +441,58 @@ function confirmedState<T extends DurableState>(state: T, item: FinancialOutboxI
   };
 }
 
+function isMatchingConfirmation(state: DurableState, item: FinancialOutboxItem, ack: SyncAck): boolean {
+  const activity = state.activities.find((candidate) => candidate.receipt === item.id);
+  if (activity?.syncStatus !== "confirmed") return false;
+  if (
+    (activity.remoteEventId && activity.remoteEventId !== ack.accepted_event.id)
+    || (activity.remoteReceiptId && activity.remoteReceiptId !== ack.receipt.id)
+    || (activity.remoteSequence && activity.remoteSequence !== ack.accepted_event.sequence)
+    || (activity.remoteEvent && (
+      activity.remoteEvent.space_id !== ack.accepted_event.space_id
+      || activity.remoteEvent.agent_assignment_id !== ack.accepted_event.agent_assignment_id
+      || activity.remoteEvent.command_key !== ack.accepted_event.command_key
+      || activity.remoteEvent.kind !== ack.accepted_event.kind
+      || activity.remoteEvent.amount !== ack.accepted_event.amount
+      || activity.remoteEvent.description !== ack.accepted_event.description
+      || activity.remoteEvent.person !== ack.accepted_event.person
+      || activity.remoteEvent.payment_method !== ack.accepted_event.payment_method
+    ))
+    || (activity.remoteReceipt && (
+      activity.remoteReceipt.command_key !== ack.receipt.command_key
+      || activity.remoteReceipt.space_id !== ack.receipt.space_id
+      || activity.remoteReceipt.agent_assignment_id !== ack.receipt.agent_assignment_id
+      || activity.remoteReceipt.ledger_event_id !== ack.receipt.ledger_event_id
+      || activity.remoteReceipt.kind !== ack.receipt.kind
+      || activity.remoteReceipt.amount !== ack.receipt.amount
+      || activity.remoteReceipt.payment_method !== ack.receipt.payment_method
+    ))
+  ) throw new Error("La confirmación duplicada contradice el registro económico confirmado");
+  return true;
+}
+
 /** Revalidates and atomically records confirmation before removing the durable command. */
-export async function acknowledgeOutboxItem<T extends DurableState>(item: FinancialOutboxItem, ack: SyncAck): Promise<void> {
+export async function acknowledgeOutboxItem<T extends DurableState>(item: FinancialOutboxItem, ack: SyncAck): Promise<boolean> {
   validateAck(item, ack);
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El registro ya no está en la cola local");
-    writeFallback({
-      state: confirmedState(fallback.state, item, ack),
-      outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id),
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (!fallback.state) throw new Error("El registro local no existe");
+      const queued = fallback.outbox.find((candidate) => candidate.id === item.id);
+      if (!queued) {
+        if (isMatchingConfirmation(fallback.state, item, ack)) return false;
+        throw new Error("El registro ya no está en la cola local");
+      }
+      if (queued.kind === "agent_control") throw new Error("El registro en cola tiene otro tipo");
+      validateAck(queued, ack);
+      writeFallback({
+        ...fallback,
+        state: confirmedState(fallback.state, queued, ack),
+        outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id),
+      });
+      announceLocalChange("state");
+      return true;
     });
-    return;
   }
   const database = await openDatabase();
   try {
@@ -180,32 +503,48 @@ export async function acknowledgeOutboxItem<T extends DurableState>(item: Financ
       requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
       requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
     ]);
-    if (!stored || !queued || queued.kind === "agent_control") {
-      transaction.abort();
+    if (!stored) throw new Error("El registro local no existe");
+    if (!queued) {
+      if (isMatchingConfirmation(stored.value, item, ack)) {
+        await transactionDone(transaction);
+        return false;
+      }
       throw new Error("El registro ya no está en la cola local");
     }
+    if (queued.kind === "agent_control") throw new Error("El registro en cola tiene otro tipo");
     validateAck(queued, ack);
-    stateStore.put({ key: "current", value: confirmedState(stored.value, item, ack), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    stateStore.put({ key: "current", value: confirmedState(stored.value, queued, ack), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
     outboxStore.delete(item.id);
     await transactionDone(transaction);
+    announceLocalChange("state");
+    return true;
   } finally {
     database.close();
   }
 }
 
-export async function acknowledgeDeniedOutboxItem<T extends DurableState>(item: FinancialOutboxItem, receipt: DenialReceipt): Promise<void> {
+export async function acknowledgeDeniedOutboxItem<T extends DurableState>(item: FinancialOutboxItem, receipt: DenialReceipt): Promise<boolean> {
   validateDenialReceipt(item, receipt);
   const update = (state: T): T => ({
     ...state,
-    activities: state.activities.map((activity) => activity.receipt === item.id
+    activities: state.activities.map((activity) => activity.receipt === item.id && activity.syncStatus !== "confirmed"
       ? { ...activity, syncStatus: "denied" as const, syncError: receipt.message, denialReceipt: receipt }
       : activity),
   });
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El registro ya no está en la cola local");
-    writeFallback({ state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
-    return;
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (!fallback.state) throw new Error("El registro local no existe");
+      const queued = fallback.outbox.find((candidate) => candidate.id === item.id);
+      if (!queued) {
+        const terminal = fallback.state.activities.some((activity) => activity.receipt === item.id && (activity.syncStatus === "confirmed" || activity.syncStatus === "denied"));
+        if (terminal) return false;
+        throw new Error("El registro ya no está en la cola local");
+      }
+      writeFallback({ ...fallback, state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
+      announceLocalChange("state");
+      return true;
+    });
   }
   const database = await openDatabase();
   try {
@@ -216,35 +555,54 @@ export async function acknowledgeDeniedOutboxItem<T extends DurableState>(item: 
       requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
       requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
     ]);
-    if (!stored || !queued || queued.kind === "agent_control") {
-      transaction.abort();
+    if (!stored) throw new Error("El registro local no existe");
+    if (!queued) {
+      const terminal = stored.value.activities.some((activity) => activity.receipt === item.id && (activity.syncStatus === "confirmed" || activity.syncStatus === "denied"));
+      if (terminal) {
+        await transactionDone(transaction);
+        return false;
+      }
       throw new Error("El registro ya no está en la cola local");
     }
+    if (queued.kind === "agent_control") throw new Error("El registro en cola tiene otro tipo");
     validateDenialReceipt(queued, receipt);
     stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
     outboxStore.delete(item.id);
     await transactionDone(transaction);
+    announceLocalChange("state");
+    return true;
   } finally {
     database.close();
   }
 }
 
-export async function acknowledgeAgentControl<T extends DurableAgentState>(item: AgentControlOutboxItem, ack: AgentControlAck): Promise<void> {
+export async function acknowledgeAgentControl<T extends DurableAgentState>(item: AgentControlOutboxItem, ack: AgentControlAck): Promise<boolean> {
   validateControlAck(item, ack);
   const update = (state: T): T => ({
     ...state,
-    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId
-      ? { ...agent, syncStatus: "confirmed" as const, syncError: undefined, remoteReceiptId: ack.receipt.id }
+    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId && (!agent.pendingChangeId || agent.pendingChangeId === item.id)
+      ? { ...agent, syncStatus: "confirmed" as const, syncError: undefined, remoteReceiptId: ack.receipt.id, pendingChangeId: undefined }
       : agent),
     agentChanges: state.agentChanges.map((change) => change.id === item.id
       ? { ...change, syncStatus: "confirmed" as const, syncError: undefined, remoteReceiptId: ack.receipt.id }
       : change),
   });
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El cambio de control ya no está en la cola local");
-    writeFallback({ state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
-    return;
+  const alreadyConfirmed = (state: T) => state.agentChanges.some((change) => change.id === item.id && change.syncStatus === "confirmed");
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (!fallback.state) throw new Error("El cambio de control local no existe");
+      const queued = fallback.outbox.find((candidate) => candidate.id === item.id);
+      if (!queued) {
+        if (alreadyConfirmed(fallback.state)) return false;
+        throw new Error("El cambio de control ya no está en la cola local");
+      }
+      if (queued.kind !== "agent_control") throw new Error("El cambio en cola tiene otro tipo");
+      validateControlAck(queued, ack);
+      writeFallback({ ...fallback, state: update(fallback.state), outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id) });
+      announceLocalChange("state");
+      return true;
+    });
   }
   const database = await openDatabase();
   try {
@@ -255,59 +613,216 @@ export async function acknowledgeAgentControl<T extends DurableAgentState>(item:
       requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
       requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
     ]);
-    if (!stored || !queued || queued.kind !== "agent_control") {
-      transaction.abort();
+    if (!stored) throw new Error("El cambio de control local no existe");
+    if (!queued) {
+      if (alreadyConfirmed(stored.value)) {
+        await transactionDone(transaction);
+        return false;
+      }
       throw new Error("El cambio de control ya no está en la cola local");
     }
+    if (queued.kind !== "agent_control") throw new Error("El cambio en cola tiene otro tipo");
     validateControlAck(queued, ack);
     stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
     outboxStore.delete(item.id);
     await transactionDone(transaction);
+    announceLocalChange("state");
+    return true;
   } finally {
     database.close();
   }
 }
 
-export async function markAgentControlError<T extends DurableAgentState>(item: AgentControlOutboxItem, message: string): Promise<void> {
+export async function markAgentControlError<T extends DurableAgentState>(item: AgentControlOutboxItem, message: string): Promise<boolean> {
   const update = (state: T): T => ({
     ...state,
-    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId ? { ...agent, syncStatus: "error" as const, syncError: message } : agent),
-    agentChanges: state.agentChanges.map((change) => change.id === item.id ? { ...change, syncStatus: "error" as const, syncError: message } : change),
+    agents: state.agents.map((agent) => agent.id === item.assignmentId && agent.spaceId === item.spaceId && agent.pendingChangeId === item.id && agent.syncStatus !== "confirmed"
+      ? { ...agent, syncStatus: "error" as const, syncError: message }
+      : agent),
+    agentChanges: state.agentChanges.map((change) => change.id === item.id && change.syncStatus !== "confirmed"
+      ? { ...change, syncStatus: "error" as const, syncError: message }
+      : change),
   });
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    if (fallback.state) writeFallback({ ...fallback, state: update(fallback.state) });
-    return;
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id && candidate.kind === "agent_control")) return false;
+      writeFallback({ ...fallback, state: update(fallback.state) });
+      announceLocalChange("state");
+      return true;
+    });
   }
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
-    const store = transaction.objectStore(STATE_STORE);
-    const stored = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
-    if (stored) store.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const outboxStore = transaction.objectStore(OUTBOX_STORE);
+    const [stored, queued] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
+    ]);
+    if (stored && queued?.kind === "agent_control") {
+      stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    }
     await transactionDone(transaction);
+    if (stored && queued?.kind === "agent_control") announceLocalChange("state");
+    return Boolean(stored && queued?.kind === "agent_control");
   } finally {
     database.close();
   }
 }
 
-export async function markOutboxError<T extends DurableState>(item: FinancialOutboxItem, message: string): Promise<void> {
+export async function markOutboxError<T extends DurableState>(item: FinancialOutboxItem, message: string): Promise<boolean> {
   const update = (state: T): T => ({
     ...state,
-    activities: state.activities.map((activity) => activity.receipt === item.id ? { ...activity, syncStatus: "error" as const, syncError: message } : activity),
+    activities: state.activities.map((activity) => activity.receipt === item.id && activity.syncStatus !== "confirmed" && activity.syncStatus !== "denied"
+      ? { ...activity, syncStatus: "error" as const, syncError: message }
+      : activity),
   });
-  if (!("indexedDB" in window)) {
-    const fallback = readFallback<T>();
-    if (fallback.state) writeFallback({ ...fallback, state: update(fallback.state) });
-    return;
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id && candidate.kind !== "agent_control")) return false;
+      writeFallback({ ...fallback, state: update(fallback.state) });
+      announceLocalChange("state");
+      return true;
+    });
   }
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
-    const store = transaction.objectStore(STATE_STORE);
-    const stored = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
-    if (stored) store.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const outboxStore = transaction.objectStore(OUTBOX_STORE);
+    const [stored, queued] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
+    ]);
+    if (stored && queued && queued.kind !== "agent_control") {
+      stateStore.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    }
     await transactionDone(transaction);
+    if (stored && queued && queued.kind !== "agent_control") announceLocalChange("state");
+    return Boolean(stored && queued && queued.kind !== "agent_control");
+  } finally {
+    database.close();
+  }
+}
+
+export async function requestDrainLease(profileId: string, ownerId: string, leaseMs: number, now = Date.now()): Promise<DrainLease | null> {
+  const key = coordinatorKey(profileId);
+  const acquire = (record: DrainCoordinator | undefined): { record: DrainCoordinator; lease: DrainLease | null } => {
+    if (record?.ownerId && record.expiresAt > now) return { record: { ...record, pending: true }, lease: null };
+    const fence = (record?.fence ?? 0) + 1;
+    return {
+      record: { key, profileId, ownerId, fence, expiresAt: now + leaseMs, pending: false },
+      lease: { profileId, ownerId, fence },
+    };
+  };
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      const result = acquire(fallback.coordinators[key]);
+      writeFallback({ ...fallback, coordinators: { ...fallback.coordinators, [key]: result.record } });
+      return result.lease;
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(META_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(META_STORE);
+    const record = await requestValue(store.get(key) as IDBRequest<DrainCoordinator | undefined>);
+    const result = acquire(record);
+    store.put(result.record);
+    await transactionDone(transaction);
+    return result.lease;
+  } finally {
+    database.close();
+  }
+}
+
+export async function renewDrainLease(lease: DrainLease, leaseMs: number, now = Date.now()): Promise<boolean> {
+  const key = coordinatorKey(lease.profileId);
+  const renew = (record: DrainCoordinator | undefined): DrainCoordinator | null => (
+    record?.ownerId === lease.ownerId && record.fence === lease.fence
+      ? { ...record, expiresAt: now + leaseMs }
+      : null
+  );
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      const record = renew(fallback.coordinators[key]);
+      if (!record) return false;
+      writeFallback({ ...fallback, coordinators: { ...fallback.coordinators, [key]: record } });
+      return true;
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(META_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(META_STORE);
+    const current = await requestValue(store.get(key) as IDBRequest<DrainCoordinator | undefined>);
+    const record = renew(current);
+    if (record) store.put(record);
+    await transactionDone(transaction);
+    return Boolean(record);
+  } finally {
+    database.close();
+  }
+}
+
+export async function finishDrainPass(lease: DrainLease, leaseMs: number, now = Date.now()): Promise<DrainCompletion> {
+  const key = coordinatorKey(lease.profileId);
+  const finish = (record: DrainCoordinator | undefined): { record?: DrainCoordinator; completion: DrainCompletion } => {
+    if (record?.ownerId !== lease.ownerId || record.fence !== lease.fence) return { completion: "lost" };
+    if (record.pending) return { record: { ...record, pending: false, expiresAt: now + leaseMs }, completion: "rerun" };
+    return { record: { ...record, ownerId: null, expiresAt: 0 }, completion: "released" };
+  };
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      const result = finish(fallback.coordinators[key]);
+      if (result.record) writeFallback({ ...fallback, coordinators: { ...fallback.coordinators, [key]: result.record } });
+      return result.completion;
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(META_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(META_STORE);
+    const current = await requestValue(store.get(key) as IDBRequest<DrainCoordinator | undefined>);
+    const result = finish(current);
+    if (result.record) store.put(result.record);
+    await transactionDone(transaction);
+    return result.completion;
+  } finally {
+    database.close();
+  }
+}
+
+export async function abandonDrainLease(lease: DrainLease): Promise<boolean> {
+  const key = coordinatorKey(lease.profileId);
+  const abandon = (record: DrainCoordinator | undefined): DrainCoordinator | undefined => (
+    record?.ownerId === lease.ownerId && record.fence === lease.fence
+      ? { ...record, ownerId: null, expiresAt: 0 }
+      : undefined
+  );
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      const record = abandon(fallback.coordinators[key]);
+      if (record) writeFallback({ ...fallback, coordinators: { ...fallback.coordinators, [key]: record } });
+      return record?.pending ?? false;
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(META_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(META_STORE);
+    const current = await requestValue(store.get(key) as IDBRequest<DrainCoordinator | undefined>);
+    const record = abandon(current);
+    if (record) store.put(record);
+    await transactionDone(transaction);
+    return record?.pending ?? false;
   } finally {
     database.close();
   }

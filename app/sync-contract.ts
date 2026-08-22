@@ -106,6 +106,8 @@ export type FinancialOutboxItem = {
   assignmentId?: string;
   command: ConfirmedCommand;
   queuedAt: string;
+  /** Assigned transactionally by local-store; callers never choose ledger order. */
+  enqueueOrdinal?: number;
 };
 export type AgentControlOutboxItem = {
   kind: "agent_control";
@@ -114,8 +116,28 @@ export type AgentControlOutboxItem = {
   assignmentId: string;
   command: AgentControlCommand;
   queuedAt: string;
+  /** Assigned transactionally by local-store; callers never choose ledger order. */
+  enqueueOrdinal?: number;
 };
 export type OutboxItem = FinancialOutboxItem | AgentControlOutboxItem;
+
+export type ReconcileEntry = {
+  idempotency_key: string;
+  event_id: string;
+  sequence: number;
+  agent_assignment_id: string;
+  kind: IntentKind;
+  amount: number;
+  payment_method: PaymentMethod | null;
+};
+export type Reconciliation = {
+  protocol_version: typeof RECONCILE_VERSION;
+  space_id: string;
+  status: "in_sync" | "diverged";
+  remote_sequence: number;
+  missing_on_client: ReconcileEntry[];
+  unknown_to_server: ReconcileEntry[];
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -157,7 +179,7 @@ export function validateAck(item: FinancialOutboxItem, value: unknown): SyncAck 
     || event.command_key !== item.id
     || event.kind !== command.proposal.kind
     || !Number.isSafeInteger(event.amount)
-    || event.amount <= 0
+    || Number(event.amount) <= 0
     || event.amount !== command.proposal.amount
     || event.description !== command.proposal.description
     || event.person !== command.proposal.person
@@ -229,16 +251,153 @@ export function validateControlAck(item: AgentControlOutboxItem, value: unknown)
   return value as AgentControlAck;
 }
 
-export type DrainDependencies = {
-  send(item: FinancialOutboxItem): Promise<unknown>;
-  acknowledge(item: FinancialOutboxItem, ack: SyncAck): Promise<void>;
-  fail(item: FinancialOutboxItem, message: string): Promise<void>;
+function validateReconcileEntries(value: unknown, label: string): ReconcileEntry[] {
+  if (!Array.isArray(value)) throw new Error(`${label} no es una lista`);
+  const keys = new Set<string>();
+  const events = new Set<string>();
+  const sequences = new Set<number>();
+  let previousSequence = 0;
+  for (const candidate of value) {
+    if (!isRecord(candidate)
+      || !isUuid(candidate.idempotency_key)
+      || !isUuid(candidate.event_id)
+      || !Number.isSafeInteger(candidate.sequence)
+      || Number(candidate.sequence) <= 0
+      || !isUuid(candidate.agent_assignment_id)
+      || !isIntentKind(candidate.kind)
+      || !Number.isSafeInteger(candidate.amount)
+      || Number(candidate.amount) <= 0
+      || !hasValidPaymentMethod(candidate.kind, candidate.payment_method)) {
+      throw new Error(`${label} contiene una entrada estructural o económica inválida`);
+    }
+    const sequence = Number(candidate.sequence);
+    if (sequence <= previousSequence) throw new Error(`${label} no respeta la secuencia del ledger`);
+    if (keys.has(candidate.idempotency_key) || events.has(candidate.event_id) || sequences.has(sequence)) {
+      throw new Error(`${label} contiene duplicados`);
+    }
+    keys.add(candidate.idempotency_key);
+    events.add(candidate.event_id);
+    sequences.add(sequence);
+    previousSequence = sequence;
+  }
+  return value as ReconcileEntry[];
+}
+
+function reconcileEntryKey(entry: ReconcileEntry): string {
+  return [
+    entry.idempotency_key,
+    entry.event_id,
+    entry.sequence,
+    entry.agent_assignment_id,
+    entry.kind,
+    entry.amount,
+    entry.payment_method ?? "null",
+  ].join("|");
+}
+
+/** Validates a read-only reconciliation report without applying any remote fact. */
+export function validateReconciliation(spaceId: string, acceptedValue: unknown, value: unknown): Reconciliation {
+  const accepted = validateReconcileEntries(acceptedValue, "La secuencia local");
+  if (!isRecord(value)
+    || value.protocol_version !== RECONCILE_VERSION
+    || value.space_id !== spaceId
+    || (value.status !== "in_sync" && value.status !== "diverged")
+    || !Number.isSafeInteger(value.remote_sequence)
+    || Number(value.remote_sequence) < 0) throw new Error("Respuesta de conciliación inválida o para otro espacio");
+
+  const missing = validateReconcileEntries(value.missing_on_client, "Faltantes remotos");
+  const unknown = validateReconcileEntries(value.unknown_to_server, "Registros desconocidos");
+  const acceptedEntries = new Set(accepted.map(reconcileEntryKey));
+  const unknownEntries = new Set(unknown.map(reconcileEntryKey));
+  if (unknown.some((entry) => !acceptedEntries.has(reconcileEntryKey(entry)))) {
+    throw new Error("La conciliación declaró desconocido un registro que el cliente no envió");
+  }
+  if (missing.some((entry) => acceptedEntries.has(reconcileEntryKey(entry)) || entry.sequence > Number(value.remote_sequence))) {
+    throw new Error("La conciliación contiene faltantes inconsistentes");
+  }
+  if (accepted.some((entry) => {
+    const conflictsAtSequence = missing.some((remote) => remote.sequence === entry.sequence && reconcileEntryKey(remote) !== reconcileEntryKey(entry));
+    return (entry.sequence > Number(value.remote_sequence) || conflictsAtSequence) && !unknownEntries.has(reconcileEntryKey(entry));
+  })) {
+    throw new Error("La conciliación omitió un registro local desconocido");
+  }
+
+  if (value.status === "in_sync") {
+    const contiguous = accepted.every((entry, index) => entry.sequence === index + 1);
+    if (missing.length > 0 || unknown.length > 0 || !contiguous || accepted.length !== value.remote_sequence) {
+      throw new Error("La conciliación en_sync contradice sus secuencias");
+    }
+  } else if (missing.length === 0 && unknown.length === 0) {
+    throw new Error("La conciliación divergente no explicó ninguna diferencia");
+  }
+  return value as Reconciliation;
+}
+
+export type TimedJsonResponse = { response: Response; body: unknown };
+
+/** Bounds both response headers and body parsing, even when a test double ignores AbortSignal. */
+export async function fetchJsonWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs: number,
+  fetcher: typeof fetch = fetch,
+): Promise<TimedJsonResponse> {
+  const controller = new AbortController();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const operation = (async () => {
+    const response = await fetcher(input, { ...init, signal: controller.signal });
+    const body: unknown = await response.json().catch(() => null);
+    return { response, body };
+  })();
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Tiempo de espera agotado al contactar el servidor"));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation, deadline]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
+}
+
+export type SyncOutcome = {
+  confirmedFinancial: number;
+  confirmedControls: number;
+  deniedFinancial: number;
+  pending: number;
+  failed: number;
+  reconciliationDiverged: boolean;
+  reconciliationFailed: boolean;
 };
 
-export async function drainOutbox(items: FinancialOutboxItem[], dependencies: DrainDependencies): Promise<{ confirmed: number; failed: number }> {
+/** Keeps mixed-result notices factual: successes never hide durable pending work. */
+export function describeSyncOutcome(outcome: SyncOutcome): string {
+  const confirmed = outcome.confirmedFinancial + outcome.confirmedControls;
+  const facts: string[] = [];
+  if (confirmed > 0) facts.push(`${confirmed} cambio${confirmed === 1 ? "" : "s"} confirmado${confirmed === 1 ? "" : "s"} por el servidor`);
+  if (outcome.deniedFinancial > 0) facts.push(`${outcome.deniedFinancial} registro${outcome.deniedFinancial === 1 ? "" : "s"} rechazado${outcome.deniedFinancial === 1 ? "" : "s"} con recibo`);
+  facts.push(outcome.pending > 0
+    ? `${outcome.pending} cambio${outcome.pending === 1 ? " sigue" : "s siguen"} en la cola local`
+    : "no quedan cambios en la cola local");
+  if (outcome.reconciliationDiverged) facts.push("la conciliación detectó divergencia y no mezcló dinero");
+  if (outcome.reconciliationFailed) facts.push("la conciliación no pudo completarse");
+  if (outcome.failed > 0) facts.push("la carga se detuvo en el primer error para conservar el orden");
+  return facts.join(" · ");
+}
+
+export type DrainDependencies = {
+  send(item: FinancialOutboxItem): Promise<unknown>;
+  acknowledge(item: FinancialOutboxItem, ack: SyncAck): Promise<unknown>;
+  fail(item: FinancialOutboxItem, message: string): Promise<unknown>;
+};
+
+export async function drainOutbox(items: FinancialOutboxItem[], dependencies: DrainDependencies): Promise<{ confirmed: number; failed: number; pending: number }> {
   let confirmed = 0;
   let failed = 0;
-  for (const item of items) {
+  const ordered = items.slice().sort((left, right) => Number(left.enqueueOrdinal ?? 0) - Number(right.enqueueOrdinal ?? 0));
+  for (const item of ordered) {
     try {
       const response = await dependencies.send(item);
       const ack = validateAck(item, response);
@@ -252,7 +411,8 @@ export async function drainOutbox(items: FinancialOutboxItem[], dependencies: Dr
       } catch {
         // Failure reporting is best-effort. The durable item remains the source of truth.
       }
+      break;
     }
   }
-  return { confirmed, failed };
+  return { confirmed, failed, pending: ordered.length - confirmed };
 }

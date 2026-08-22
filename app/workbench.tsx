@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   acknowledgeAgentControl,
   acknowledgeDeniedOutboxItem,
@@ -8,13 +8,23 @@ import {
   enqueueLocalChange,
   listOutbox,
   loadLocalState,
+  LOCAL_CHANGE_CHANNEL,
   markAgentControlError,
   markOutboxError,
 } from "./local-store";
 import { agentScopeKey } from "./agent-scope";
 import { inferFinancialReview, parseClpInput } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
-import { RECONCILE_VERSION, validateAck, validateControlAck, validateDenialReceipt } from "./sync-contract";
+import { SyncDrainScheduler } from "./sync-scheduler";
+import {
+  describeSyncOutcome,
+  fetchJsonWithTimeout,
+  RECONCILE_VERSION,
+  validateAck,
+  validateControlAck,
+  validateDenialReceipt,
+  validateReconciliation,
+} from "./sync-contract";
 import type {
   AgentControlOutboxItem,
   Capability,
@@ -37,6 +47,7 @@ type Agent = {
   syncStatus: SyncState;
   syncError?: string;
   remoteReceiptId?: string;
+  pendingChangeId?: string;
 };
 type Draft = InferredFinancialReview;
 type Activity = {
@@ -140,121 +151,141 @@ export function Workbench() {
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioDraft, setStudioDraft] = useState<StudioDraft | null>(null);
   const [studioConfirming, setStudioConfirming] = useState(false);
-  const syncing = useRef(false);
+  const applyStoredState = useCallback((stored: PersistedState | null) => {
+    if (!stored) return;
+    setActivities(stored.activities ?? []);
+    setMessages({ ...initialMessages, ...(stored.messages ?? {}) });
+    setAgents(stored.agents ?? seedAgents);
+    setAgentChanges(stored.agentChanges ?? []);
+  }, []);
+
+  const runSyncPass = useCallback(async ({ renew }: { renew(): Promise<boolean> }) => {
+    if (!API_BASE) return;
+    setNotice("Cargando registros en cola…");
+    let confirmedFinancial = 0;
+    let confirmedControls = 0;
+    let deniedFinancial = 0;
+    let failed = 0;
+
+    const items = await listOutbox();
+    // One ordinal stream matters: a revocation must reach Rust before a later movement.
+    for (const item of items) {
+      if (!await renew()) {
+        setNotice("Otra pestaña retomó la sincronización. Los cambios siguen protegidos en la cola local.");
+        return;
+      }
+      try {
+        const control = item.kind === "agent_control";
+        const { response, body } = await fetchJsonWithTimeout(
+          `${API_BASE}${control ? "/api/v1/agent-controls" : "/api/v1/commands"}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(item.command),
+          },
+          10_000,
+        );
+        // A suspended tab may resume after a newer owner took over. Its network
+        // result is safe server-side but fenced from changing local state.
+        if (!await renew()) {
+          setNotice("Otra pestaña retomó la sincronización. Este resultado se verificará por idempotencia.");
+          return;
+        }
+        if (control) {
+          if (!response.ok) {
+            const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          if (await acknowledgeAgentControl<PersistedState>(item, validateControlAck(item, body))) confirmedControls += 1;
+        } else if (!response.ok && body && typeof body === "object" && "denial_receipt" in body) {
+          const receipt = validateDenialReceipt(item, body.denial_receipt);
+          if (await acknowledgeDeniedOutboxItem<PersistedState>(item, receipt)) deniedFinancial += 1;
+        } else {
+          if (!response.ok) {
+            const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          if (await acknowledgeOutboxItem<PersistedState>(item, validateAck(item, body))) confirmedFinancial += 1;
+        }
+      } catch (error) {
+        failed += 1;
+        const message = error instanceof Error ? error.message : "No se pudo sincronizar";
+        if (item.kind === "agent_control") await markAgentControlError<PersistedState>(item, message).catch(() => undefined);
+        else await markOutboxError<PersistedState>(item, message).catch(() => undefined);
+        break;
+      }
+    }
+
+    const stored = await loadLocalState<PersistedState>();
+    applyStoredState(stored);
+    let reconciliationDiverged = false;
+    let reconciliationFailed = false;
+    for (const candidate of spaces) {
+      const accepted = (stored?.activities ?? [])
+        .filter((activity) => activity.spaceId === candidate.id && activity.syncStatus === "confirmed")
+        .sort((left, right) => (left.remoteSequence ?? 0) - (right.remoteSequence ?? 0))
+        .map((activity) => ({
+          idempotency_key: activity.receipt,
+          event_id: activity.remoteEventId,
+          sequence: activity.remoteSequence,
+          agent_assignment_id: activity.agentAssignmentId,
+          kind: activity.kind,
+          amount: activity.amountClp,
+          payment_method: activity.paymentMethod ?? null,
+        }));
+      try {
+        if (!await renew()) return;
+        const { response, body } = await fetchJsonWithTimeout(
+          `${API_BASE}/api/v1/spaces/${candidate.id}/reconciliation`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ protocol_version: RECONCILE_VERSION, accepted }),
+          },
+          10_000,
+        );
+        if (!await renew()) return;
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const checked = validateReconciliation(candidate.id, accepted, body);
+        if (checked.status === "diverged") reconciliationDiverged = true;
+      } catch {
+        reconciliationFailed = true;
+      }
+    }
+    const pending = (await listOutbox()).length;
+    setNotice(describeSyncOutcome({
+      confirmedFinancial,
+      confirmedControls,
+      deniedFinancial,
+      pending,
+      failed,
+      reconciliationDiverged,
+      reconciliationFailed,
+    }));
+  }, [applyStoredState]);
+
+  const scheduler = useMemo(() => new SyncDrainScheduler({
+    profileId: CONFIRMED_BY,
+    runPass: runSyncPass,
+  }), [runSyncPass]);
 
   const synchronize = useCallback(async () => {
     if (!API_BASE) {
       setNotice("Sin servidor de sincronización configurado. Tus registros están guardados solo en este dispositivo.");
       return;
     }
-    if (syncing.current || !navigator.onLine) return;
-    syncing.current = true;
-    setNotice("Cargando registros en cola…");
-    try {
-      const items = await listOutbox();
-      let confirmedFinancial = 0;
-      let confirmedControls = 0;
-      let deniedFinancial = 0;
-      let failed = 0;
-      // One ordered stream matters: an offline revocation must reach Rust before any command queued after it.
-      for (const item of items) {
-        const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 10_000);
-        try {
-          const control = item.kind === "agent_control";
-          const response = await fetch(`${API_BASE}${control ? "/api/v1/agent-controls" : "/api/v1/commands"}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(item.command),
-            signal: controller.signal,
-          });
-          const body: unknown = await response.json().catch(() => null);
-          if (control) {
-            if (!response.ok) {
-              const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
-              throw new Error(detail);
-            }
-            await acknowledgeAgentControl<PersistedState>(item, validateControlAck(item, body));
-            confirmedControls += 1;
-          } else if (!response.ok && body && typeof body === "object" && "denial_receipt" in body) {
-            const receipt = validateDenialReceipt(item, body.denial_receipt);
-            await acknowledgeDeniedOutboxItem<PersistedState>(item, receipt);
-            deniedFinancial += 1;
-          } else {
-            if (!response.ok) {
-              const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
-              throw new Error(detail);
-            }
-            await acknowledgeOutboxItem<PersistedState>(item, validateAck(item, body));
-            confirmedFinancial += 1;
-          }
-        } catch (error) {
-          failed += 1;
-          const message = error instanceof Error ? error.message : "No se pudo sincronizar";
-          if (item.kind === "agent_control") await markAgentControlError<PersistedState>(item, message).catch(() => undefined);
-          else await markOutboxError<PersistedState>(item, message).catch(() => undefined);
-          break;
-        } finally {
-          window.clearTimeout(timeout);
-        }
-      }
-      const stored = await loadLocalState<PersistedState>();
-      if (stored) {
-        setActivities(stored.activities ?? []);
-        setMessages({ ...initialMessages, ...(stored.messages ?? {}) });
-        setAgents(stored.agents ?? seedAgents);
-        setAgentChanges(stored.agentChanges ?? []);
-      }
-      let diverged = false;
-      for (const candidate of spaces) {
-        const accepted = (stored?.activities ?? [])
-          .filter((activity) => activity.spaceId === candidate.id && activity.syncStatus === "confirmed")
-          .sort((left, right) => (left.remoteSequence ?? 0) - (right.remoteSequence ?? 0))
-          .map((activity) => ({
-            idempotency_key: activity.receipt,
-            event_id: activity.remoteEventId,
-            sequence: activity.remoteSequence,
-            agent_assignment_id: activity.agentAssignmentId,
-            kind: activity.kind,
-            amount: activity.amountClp,
-            payment_method: activity.paymentMethod ?? null,
-          }));
-        const response = await fetch(`${API_BASE}/api/v1/spaces/${candidate.id}/reconciliation`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ protocol_version: RECONCILE_VERSION, accepted }),
-        });
-        const reconciliation: unknown = await response.json().catch(() => null);
-        if (!response.ok || !reconciliation || typeof reconciliation !== "object") throw new Error("No pudimos verificar la conciliación remota");
-        const record = reconciliation as Record<string, unknown>;
-        if (record.protocol_version !== RECONCILE_VERSION || record.space_id !== candidate.id) throw new Error("La conciliación respondió para otro espacio");
-        if (record.status === "diverged") diverged = true;
-        else if (record.status !== "in_sync") throw new Error("Estado de conciliación desconocido");
-      }
-      if (diverged) setNotice("Error de sincronización: los registros locales y remotos difieren. No se mezcló ni reemplazó dinero; revisa este espacio.");
-      else if (deniedFinancial > 0) setNotice("El kernel rechazó un registro. Revisa su recibo para ajustar el permiso o límite.");
-      else if (confirmedControls > 0) setNotice(`${confirmedControls} cambio de control aplicado por el servidor`);
-      else if (confirmedFinancial > 0) setNotice(`${confirmedFinancial} registro${confirmedFinancial === 1 ? "" : "s"} confirmado${confirmedFinancial === 1 ? "" : "s"} por el servidor`);
-      else if (failed > 0) setNotice("Error de sincronización. Tus cambios siguen en cola; toca Reintentar.");
-      else setNotice("Todo lo cargado está confirmado por el servidor");
-    } catch (error) {
-      setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. Los registros siguen guardados localmente.`);
-    } finally {
-      syncing.current = false;
-    }
-  }, []);
+    if (!navigator.onLine) return;
+    await scheduler.request().catch((error) => {
+      setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. La cola local permanece durable.`);
+    });
+  }, [scheduler]);
 
   useEffect(() => {
     let active = true;
     void loadLocalState<PersistedState>().then((state) => {
       if (!active) return;
       setOnline(navigator.onLine);
-      if (state) {
-        setActivities(state.activities ?? []);
-        setMessages({ ...initialMessages, ...(state.messages ?? {}) });
-        setAgents(state.agents ?? seedAgents);
-        setAgentChanges(state.agentChanges ?? []);
-      }
+      applyStoredState(state);
       if (navigator.onLine) void synchronize();
     }).catch(() => {
       if (!active) return;
@@ -264,13 +295,22 @@ export function Workbench() {
     const disconnect = () => { setOnline(false); setNotice("Sin internet. Puedes seguir trabajando; cada carga quedará en cola."); };
     window.addEventListener("online", connect);
     window.addEventListener("offline", disconnect);
+    const channel = "BroadcastChannel" in window ? new BroadcastChannel(LOCAL_CHANGE_CHANNEL) : null;
+    if (channel) channel.onmessage = (event: MessageEvent<unknown>) => {
+      void loadLocalState<PersistedState>().then((stored) => {
+        if (active) applyStoredState(stored);
+      });
+      const message = event.data;
+      if (navigator.onLine && message && typeof message === "object" && "type" in message && message.type === "enqueue") void synchronize();
+    };
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => {
       active = false;
+      channel?.close();
       window.removeEventListener("online", connect);
       window.removeEventListener("offline", disconnect);
     };
-  }, [synchronize]);
+  }, [applyStoredState, synchronize]);
 
 
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
@@ -279,8 +319,8 @@ export function Workbench() {
   const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
   const spaceMessages = messages[messageScope] ?? [];
   const spaceActivities = activities.filter((activity) => activity.spaceId === spaceId).slice().reverse();
-  const pendingSync = activities.filter((activity) => activity.syncStatus !== "confirmed").length
-    + agentChanges.filter((change) => change.syncStatus !== "confirmed").length;
+  const pendingSync = activities.filter((activity) => activity.syncStatus === "queued" || activity.syncStatus === "error").length
+    + agentChanges.filter((change) => change.syncStatus === "queued" || change.syncStatus === "error").length;
   const totalToday = useMemo(
     () => spaceActivities.filter((item) => item.kind === "sale" || item.kind === "payment").reduce((sum, item) => sum + item.amountClp, 0),
     [spaceActivities],
@@ -378,7 +418,7 @@ export function Workbench() {
       confirmed_by: CONFIRMED_BY,
     };
     try {
-      await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages, agents, agentChanges }, {
+      const committed = await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages, agents, agentChanges }, {
         kind: "financial",
         id: receipt,
         spaceId,
@@ -386,8 +426,7 @@ export function Workbench() {
         command,
         queuedAt: activity.createdAt,
       });
-      setActivities(nextActivities);
-      setMessages(nextMessages);
+      applyStoredState(committed);
       setDraft(null);
       setNotice(
         !API_BASE
@@ -459,6 +498,7 @@ export function Workbench() {
       maxCommandClp,
       maxCommands,
       syncStatus: "queued",
+      pendingChangeId: changeId,
     };
     const nextAgents = [...agents.filter((item) => !(item.id === nextAgent.id && item.spaceId === spaceId)), nextAgent];
     const change: AgentChange = { id: changeId, spaceId, assignmentId: nextAgent.id, syncStatus: "queued" };
@@ -486,10 +526,8 @@ export function Workbench() {
     };
     setSaving(true);
     try {
-      await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
-      setAgents(nextAgents);
-      setMessages(nextScopedMessages);
-      setAgentChanges(nextChanges);
+      const committed = await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
+      applyStoredState(committed);
       setAgentId(nextAgent.id);
       setStudioOpen(false);
       setStudioConfirming(false);
