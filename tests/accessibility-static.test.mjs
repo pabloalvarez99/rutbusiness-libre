@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+function luminance(hex) {
+  const channels = hex.match(/[0-9a-f]{2}/giu).map((channel) => Number.parseInt(channel, 16) / 255);
+  const [red, green, blue] = channels.map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function contrast(foreground, background) {
+  const first = luminance(foreground);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+test("mobile transaction source keeps durable scope and explicit accessibility semantics", async () => {
+  const [workbench, css] = await Promise.all([
+    readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(workbench, /aria-expanded=\{menuOpen\}/);
+  assert.match(workbench, /aria-controls="mobile-navigation"/);
+  assert.match(workbench, /role=\{menuOpen \? "dialog" : "navigation"\}/);
+  assert.match(workbench, /inert=\{menuOpen \|\| studioOpen \? true : undefined\}/);
+  assert.match(workbench, /aria-current=\{current \? "page"/);
+  assert.match(workbench, /aria-current=\{current \? "true"/);
+  assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
+  assert.match(workbench, /authorName: proposalAgent\.name/);
+  assert.match(workbench, /No se cambió de espacio ni de agente/);
+
+  assert.match(workbench, /<form className="proposal" aria-labelledby="proposal-title"/);
+  assert.match(workbench, /aria-invalid=\{Boolean\(draftErrors\.description\)\}/);
+  assert.match(workbench, /proposal-description-error/);
+  assert.match(workbench, /document\.getElementById\(`proposal-\$\{firstError\}`\)\?\.focus/);
+  assert.match(workbench, /La ficha conserva tus valores para reintentar/);
+  assert.doesNotMatch(workbench, /className="thread" aria-live/);
+  assert.equal((workbench.match(/aria-live="polite"/g) ?? []).length, 1);
+
+  assert.match(workbench, /registro interno/);
+  assert.match(workbench, /queda primero en este dispositivo/);
+  assert.match(workbench, /luego se sube/);
+  assert.match(workbench, /servidor confirma/);
+  assert.match(workbench, /no es un respaldo/);
+  assert.match(workbench, /No se emite ni se envía una boleta al SII/);
+  assert.doesNotMatch(workbench, /Adjuntar foto|aria-label="Hablar"|Nuevo espacio|Abrir cuenta/);
+
+  assert.match(css, /visibility: hidden; pointer-events: none; transform: translateX/);
+  assert.match(css, /\.sidebar\.open \{ visibility: visible; pointer-events: auto/);
+  assert.match(css, /outline: 3px solid #fff/);
+  assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
+  assert.match(css, /\.quick-actions button \{ min-height: 44px/);
+  assert.match(css, /\.send-button, \.icon-button \{ width: 48px; height: 48px/);
+  assert.doesNotMatch(css, /html \{[^}]*min-width: 320px/s);
+});
+
+test("critical text and the two-tone focus indicator meet static contrast thresholds", () => {
+  const textPairs = [
+    ["#18231f", "#fffefb"],
+    ["#46514c", "#fffefb"],
+    ["#55615c", "#f5f3ed"],
+    ["#ffffff", "#c94f38"],
+    ["#61440b", "#ffedc6"],
+    ["#b7cfc4", "#123f31"],
+  ];
+  for (const [foreground, background] of textPairs) {
+    assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background} must be at least 4.5:1`);
+  }
+  assert.ok(contrast("#1261a0", "#fffefb") >= 3, "outer focus ring must contrast with light surfaces");
+  assert.ok(contrast("#ffffff", "#123f31") >= 3, "inner focus ring must contrast with the sidebar");
+});

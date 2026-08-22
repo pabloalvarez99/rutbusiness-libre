@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   acknowledgeAgentControl,
   acknowledgeDeniedOutboxItem,
@@ -71,10 +71,13 @@ type Activity = {
   remoteReceipt?: SyncAck["receipt"];
   denialReceipt?: DenialReceipt;
 };
-type Message = { id: string; from: "person" | "agent"; body: string };
+type Message = { id: string; from: "person" | "agent"; body: string; authorName?: string };
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
 type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[] };
 type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
+type DraftField = "kind" | "description" | "amount" | "person" | "paymentMethod";
+type DraftErrors = Partial<Record<DraftField, string>>;
+type DraftContext = { spaceId: string; assignmentId: string; messageScope: string };
 
 const spaces: Space[] = [
   { id: "0195f000-0000-7000-8000-000000000001", name: "Feria del sábado", kind: "negocio" },
@@ -112,9 +115,9 @@ const labels: Record<IntentKind, string> = {
   expense: "Gasto",
 };
 const initialMessages: Record<string, Message[]> = {
-  [agentScopeKey(spaces[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
-  [agentScopeKey(spaces[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
-  [agentScopeKey(spaces[1].id, seedAgents[2].id)]: [{ id: "welcome-taller", from: "agent", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
+  [agentScopeKey(spaces[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", authorName: "Mi ayudante", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
+  [agentScopeKey(spaces[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", authorName: "Cobranzas", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
+  [agentScopeKey(spaces[1].id, seedAgents[2].id)]: [{ id: "welcome-taller", from: "agent", authorName: "Ayudante del taller", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
 };
 
 function id() {
@@ -144,6 +147,8 @@ export function Workbench() {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [composer, setComposer] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftContext, setDraftContext] = useState<DraftContext | null>(null);
+  const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
   const [saving, setSaving] = useState(false);
   const [online, setOnline] = useState(true);
   const [notice, setNotice] = useState("Listo para trabajar");
@@ -151,6 +156,16 @@ export function Workbench() {
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioDraft, setStudioDraft] = useState<StudioDraft | null>(null);
   const [studioConfirming, setStudioConfirming] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuCloseRef = useRef<HTMLButtonElement>(null);
+  const studioCloseRef = useRef<HTMLButtonElement>(null);
+  const studioReturnFocus = useRef<HTMLElement | null>(null);
+  const restoreStudioFocus = useRef(false);
+  const restoreMenuFocus = useRef(false);
+  const proposalReturnFocus = useRef<HTMLElement | null>(null);
+  const pendingProposalFocus = useRef<HTMLElement | null>(null);
+  const proposalTitleRef = useRef<HTMLHeadingElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const applyStoredState = useCallback((stored: PersistedState | null) => {
     if (!stored) return;
     setActivities(stored.activities ?? []);
@@ -312,77 +327,179 @@ export function Workbench() {
     };
   }, [applyStoredState, synchronize]);
 
+  useEffect(() => {
+    if (menuOpen) window.requestAnimationFrame(() => menuCloseRef.current?.focus());
+    else if (restoreMenuFocus.current) {
+      restoreMenuFocus.current = false;
+      menuTriggerRef.current?.focus();
+    }
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (studioOpen) window.requestAnimationFrame(() => studioCloseRef.current?.focus());
+    else if (restoreStudioFocus.current) {
+      restoreStudioFocus.current = false;
+      studioReturnFocus.current?.focus();
+    }
+  }, [studioOpen]);
+
+  useEffect(() => {
+    if (!draft && pendingProposalFocus.current) {
+      const target = pendingProposalFocus.current;
+      pendingProposalFocus.current = null;
+      target.focus();
+    }
+  }, [draft]);
+
+  useEffect(() => {
+    if (!menuOpen && !studioOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (studioOpen) {
+        restoreStudioFocus.current = true;
+        setStudioOpen(false);
+        setStudioConfirming(false);
+      } else {
+        restoreMenuFocus.current = true;
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [menuOpen, studioOpen]);
 
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const availableAgents = agents.filter((agent) => agent.spaceId === spaceId);
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
   const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
   const spaceMessages = messages[messageScope] ?? [];
-  const spaceActivities = activities.filter((activity) => activity.spaceId === spaceId).slice().reverse();
+  const spaceActivities = activities
+    .filter((activity) => activity.spaceId === spaceId && activity.agentAssignmentId === agent?.id)
+    .slice()
+    .reverse();
   const pendingSync = activities.filter((activity) => activity.syncStatus === "queued" || activity.syncStatus === "error").length
     + agentChanges.filter((change) => change.syncStatus === "queued" || change.syncStatus === "error").length;
-  const totalToday = useMemo(
-    () => spaceActivities.filter((item) => item.kind === "sale" || item.kind === "payment").reduce((sum, item) => sum + item.amountClp, 0),
-    [spaceActivities],
-  );
+  const totalToday = activities
+    .filter((item) => item.spaceId === spaceId && (item.kind === "sale" || item.kind === "payment"))
+    .reduce((sum, item) => sum + item.amountClp, 0);
+
+  function focusProposal() {
+    window.requestAnimationFrame(() => proposalTitleRef.current?.focus());
+  }
+
+  function blockContextChange() {
+    setNotice("No se cambió de espacio ni de agente. Guarda o cancela la ficha abierta primero.");
+    setMenuOpen(false);
+    focusProposal();
+  }
+
+  function closeMenu() {
+    if (menuOpen) restoreMenuFocus.current = true;
+    setMenuOpen(false);
+  }
 
   function changeSpace(nextSpaceId: string) {
+    if (nextSpaceId === spaceId) { closeMenu(); return; }
+    if (draft) { blockContextChange(); return; }
     const firstAgent = agents.find((item) => item.spaceId === nextSpaceId);
     setSpaceId(nextSpaceId);
     if (firstAgent) setAgentId(firstAgent.id);
-    setDraft(null);
-    setMenuOpen(false);
+    closeMenu();
     setNotice("Cambiaste de espacio. Sus datos permanecen separados.");
   }
 
-  function propose(next: Draft) {
-    setDraft(next);
-    setNotice("Revisa la ficha antes de guardar");
+  function changeAgent(nextAgentId: string) {
+    if (nextAgentId === agent?.id) { closeMenu(); return; }
+    if (draft) { blockContextChange(); return; }
+    setAgentId(nextAgentId);
+    closeMenu();
+    setNotice("Cambiaste de agente. La conversación y sus registros mantienen su asignación original.");
   }
 
-  function send(event: FormEvent) {
+  function propose(next: Draft, returnFocus: HTMLElement | null): boolean {
+    if (draft) {
+      setNotice("Ya hay una ficha abierta. Guárdala o cancélala antes de empezar otra.");
+      focusProposal();
+      return false;
+    }
+    if (!agent) {
+      setNotice("Este espacio no tiene una asignación disponible.");
+      return false;
+    }
+    proposalReturnFocus.current = returnFocus;
+    setDraft(next);
+    setDraftContext({ spaceId, assignmentId: agent.id, messageScope });
+    setDraftErrors({});
+    setNotice("Revisa la ficha antes de guardar.");
+    focusProposal();
+    return true;
+  }
+
+  function updateDraft(patch: Partial<Draft>, field: DraftField) {
+    if (!draft) return;
+    setDraft({ ...draft, ...patch });
+    setDraftErrors((current) => ({ ...current, [field]: undefined }));
+  }
+
+  function finishProposal(message: string) {
+    pendingProposalFocus.current = proposalReturnFocus.current ?? composerRef.current;
+    setDraft(null);
+    setDraftContext(null);
+    setDraftErrors({});
+    setNotice(message);
+  }
+
+  function cancelProposal() {
+    finishProposal("Ficha cancelada. No se guardó ningún registro.");
+  }
+
+  function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = composer.trim();
-    if (!text) return;
+    if (!text || !propose(inferFinancialReview(text), composerRef.current)) return;
     setMessages((current) => ({
       ...current,
       [messageScope]: [...(current[messageScope] ?? []), { id: id(), from: "person", body: text }],
     }));
-    propose(inferFinancialReview(text));
     setComposer("");
   }
 
-  async function confirm() {
-    if (!draft || !agent || saving) return;
-    if (!draft.kind) {
-      setNotice("Elige el tipo de movimiento antes de guardar");
-      return;
-    }
+  async function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft || !draftContext || saving) return;
     const amountResult = parseClpInput(draft.amount);
-    if (!draft.description.trim()) {
-      setNotice("Describe qué pasó antes de guardar");
-      return;
-    }
-    if (!amountResult.ok) {
-      setNotice(amountResult.error);
-      return;
-    }
+    const errors: DraftErrors = {};
+    if (!draft.kind) errors.kind = draft.kindIssue ?? "Elige el tipo de movimiento.";
+    if (!draft.description.trim()) errors.description = "Describe qué pasó.";
+    if (!amountResult.ok) errors.amount = draft.amountIssue ?? amountResult.error;
     if ((draft.kind === "credit" || draft.kind === "payment") && !draft.person.trim()) {
-      setNotice("Indica quién recibió el fiado o hizo el abono");
+      errors.person = draft.kind === "credit" ? "Indica quién recibió el fiado." : "Indica quién hizo el abono.";
+    }
+    if (draft.kind && draft.kind !== "credit" && !draft.paymentMethod) errors.paymentMethod = "Elige el medio de pago.";
+    const firstError = (["kind", "description", "amount", "person", "paymentMethod"] as DraftField[]).find((field) => errors[field]);
+    if (firstError) {
+      setDraftErrors(errors);
+      setNotice("Revisa los campos indicados en la ficha.");
+      window.requestAnimationFrame(() => document.getElementById(`proposal-${firstError}`)?.focus());
       return;
     }
-    if (draft.kind !== "credit" && !draft.paymentMethod) {
-      setNotice("Elige el medio de pago antes de guardar");
+    if (!draft.kind || !amountResult.ok) return;
+    const proposalAgent = agents.find((candidate) => candidate.id === draftContext.assignmentId && candidate.spaceId === draftContext.spaceId);
+    if (!proposalAgent || draftContext.spaceId !== spaceId || proposalAgent.id !== agent?.id) {
+      setNotice("La ficha sigue ligada a su agente original. Vuelve a esa asignación para guardarla.");
+      focusProposal();
       return;
     }
     const amountClp = amountResult.amount;
     const paymentMethod = draft.kind === "credit" ? null : draft.paymentMethod;
+    if (draft.kind !== "credit" && !paymentMethod) return;
     setSaving(true);
     const receipt = id();
     const activity: Activity = {
       id: id(),
-      spaceId,
-      agentAssignmentId: agent.id,
+      spaceId: draftContext.spaceId,
+      agentAssignmentId: draftContext.assignmentId,
       kind: draft.kind,
       description: draft.description.trim(),
       amount: String(amountClp),
@@ -396,9 +513,10 @@ export function Workbench() {
     const nextActivities = [...activities, activity];
     const nextMessages = {
       ...messages,
-      [messageScope]: [...(messages[messageScope] ?? []), {
+      [draftContext.messageScope]: [...(messages[draftContext.messageScope] ?? []), {
         id: id(),
         from: "agent" as const,
+        authorName: proposalAgent.name,
         body: `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
       }],
     };
@@ -406,12 +524,12 @@ export function Workbench() {
       idempotency_key: receipt,
       proposal: {
         id: activity.id,
-        space_id: spaceId,
-        agent_assignment_id: agent.id,
+        space_id: draftContext.spaceId,
+        agent_assignment_id: draftContext.assignmentId,
         kind: draft.kind,
-        description: draft.description.trim(),
+        description: activity.description,
         amount: amountClp,
-        person: draft.person.trim() || null,
+        person: activity.person || null,
         payment_method: paymentMethod,
         risk: "amber",
       },
@@ -421,29 +539,30 @@ export function Workbench() {
       const committed = await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages, agents, agentChanges }, {
         kind: "financial",
         id: receipt,
-        spaceId,
-        assignmentId: agent.id,
+        spaceId: draftContext.spaceId,
+        assignmentId: draftContext.assignmentId,
         command,
         queuedAt: activity.createdAt,
       });
       applyStoredState(committed);
-      setDraft(null);
-      setNotice(
+      finishProposal(
         !API_BASE
-          ? "Guardado solo en este dispositivo · servidor de sincronización no configurado"
+          ? "Guardado solo en este dispositivo · servidor de sincronización no configurado."
           : online
-            ? "Guardado localmente · carga en cola"
-            : "Guardado localmente · carga en cola hasta que vuelva internet",
+            ? "Guardado localmente · carga en cola para subir al servidor."
+            : "Guardado localmente · carga en cola hasta que vuelva internet.",
       );
       if (online) void synchronize();
     } catch {
-      setNotice("Error de guardado local: no se agregó el movimiento. Revisa el almacenamiento y vuelve a intentar.");
+      setNotice("Error de guardado local: no se agregó el movimiento. La ficha conserva tus valores para reintentar.");
     } finally {
       setSaving(false);
     }
   }
 
   function openStudio(existing: Agent | null) {
+    if (draft) { blockContextChange(); return; }
+    studioReturnFocus.current = menuOpen ? menuTriggerRef.current : document.activeElement as HTMLElement | null;
     const selected = existing;
     setStudioDraft(selected ? {
       id: selected.id,
@@ -457,6 +576,12 @@ export function Workbench() {
     setStudioConfirming(false);
     setStudioOpen(true);
     setMenuOpen(false);
+  }
+
+  function closeStudio() {
+    restoreStudioFocus.current = true;
+    setStudioOpen(false);
+    setStudioConfirming(false);
   }
 
   function toggleCapability(capability: Capability) {
@@ -480,6 +605,7 @@ export function Workbench() {
       return;
     }
     setStudioConfirming(true);
+    setNotice("Revisión de permisos y límites lista para confirmar.");
   }
 
   async function applyControl() {
@@ -506,7 +632,7 @@ export function Workbench() {
     const newScope = agentScopeKey(spaceId, nextAgent.id);
     const nextScopedMessages = messages[newScope] ? messages : {
       ...messages,
-      [newScope]: [{ id: id(), from: "agent" as const, body: `Esta conversación y mis recuerdos pertenecen solo a “${nextAgent.name}” dentro de “${space.name}”.` }],
+      [newScope]: [{ id: id(), from: "agent" as const, authorName: nextAgent.name, body: `Esta conversación y mis recuerdos pertenecen solo a “${nextAgent.name}” dentro de “${space.name}”.` }],
     };
     const outbox: AgentControlOutboxItem = {
       kind: "agent_control",
@@ -529,9 +655,8 @@ export function Workbench() {
       const committed = await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
       applyStoredState(committed);
       setAgentId(nextAgent.id);
-      setStudioOpen(false);
-      setStudioConfirming(false);
-      setNotice(online ? "Control guardado localmente · aplicación en cola" : "Control guardado localmente · se aplicará cuando vuelva internet");
+      closeStudio();
+      setNotice(online ? "Control guardado localmente · aplicación en cola para el servidor." : "Control guardado localmente · se aplicará en el servidor cuando vuelva internet.");
       if (online) void synchronize();
     } catch {
       setNotice("No se guardó el control. Revisa el almacenamiento local y vuelve a intentar.");
@@ -542,61 +667,88 @@ export function Workbench() {
 
   const reviewAmount = draft ? parseClpInput(draft.amount) : null;
   const studioMaxAmount = studioDraft ? parseClpInput(studioDraft.maxCommandClp) : null;
+  const kindFeedback = draft ? draftErrors.kind ?? draft.kindIssue : undefined;
+  const amountFeedback = draft
+    ? draftErrors.amount ?? draft.amountIssue ?? (draft.amount && reviewAmount && !reviewAmount.ok ? reviewAmount.error : undefined)
+    : undefined;
 
   return (
     <main className="shell">
-      <aside className={`sidebar ${menuOpen ? "open" : ""}`} aria-label="Espacios y agentes">
-        <div className="brand"><span className="brand-mark">R</span><span>rutbusiness</span></div>
-        <button className="space-picker" type="button" onClick={() => setMenuOpen(false)}>
-          <span><small>ESPACIO ACTIVO</small><strong>{space.name}</strong></span><span aria-hidden="true">⌄</span>
-        </button>
+      <aside
+        id="mobile-navigation"
+        className={`sidebar ${menuOpen ? "open" : ""}`}
+        role={menuOpen ? "dialog" : "navigation"}
+        aria-modal={menuOpen ? "true" : undefined}
+        aria-labelledby="sidebar-title"
+        inert={studioOpen ? true : undefined}
+      >
+        <div className="sidebar-top">
+          <div className="brand" id="sidebar-title"><span className="brand-mark" aria-hidden="true">R</span><span>rutbusiness · espacios y agentes</span></div>
+          <button ref={menuCloseRef} className="icon-button sidebar-close" type="button" aria-label="Cerrar espacios y agentes" onClick={closeMenu}>×</button>
+        </div>
+        <div className="space-picker"><span><small>ESPACIO ACTIVO</small><strong>{space.name}</strong></span></div>
         <div className="side-section">
           <p>ESPACIOS</p>
-          {spaces.map((item) => (
-            <button className={item.id === spaceId ? "side-item active" : "side-item"} key={item.id} onClick={() => changeSpace(item.id)}>
-              <span className="space-dot" /> <span>{item.name}<small>{item.kind}</small></span>
-            </button>
-          ))}
-          <button className="side-item quiet" type="button"><span aria-hidden="true">＋</span> Nuevo espacio</button>
+          {spaces.map((item) => {
+            const current = item.id === spaceId;
+            return (
+              <button className={current ? "side-item active" : "side-item"} type="button" key={item.id} aria-current={current ? "page" : undefined} onClick={() => changeSpace(item.id)}>
+                <span className="space-dot" aria-hidden="true" /> <span>{item.name}<small>{item.kind}</small></span>
+              </button>
+            );
+          })}
         </div>
         <div className="side-section">
           <p>AGENTES EN ESTE ESPACIO</p>
-          {availableAgents.map((item) => (
-            <button className={item.id === agent?.id ? "side-item active" : "side-item"} key={item.id} onClick={() => { setAgentId(item.id); setMenuOpen(false); }}>
-              <span className="agent-avatar">{item.name.charAt(0)}</span><span>{item.name}<small>{item.role}</small></span>
-            </button>
-          ))}
+          {availableAgents.map((item) => {
+            const current = item.id === agent?.id;
+            return (
+              <button className={current ? "side-item active" : "side-item"} type="button" key={item.id} aria-current={current ? "true" : undefined} onClick={() => changeAgent(item.id)}>
+                <span className="agent-avatar" aria-hidden="true">{item.name.charAt(0)}</span><span>{item.name}<small>{item.role}</small></span>
+              </button>
+            );
+          })}
           <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> Crear asignación</button>
         </div>
-        <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola de carga</small></div>
+        <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola para subir</small></div>
       </aside>
 
-      <section className="conversation" aria-labelledby="page-title">
+      <section className="conversation" aria-labelledby="page-title" inert={menuOpen || studioOpen ? true : undefined}>
         <header className="mobile-header">
-          <button className="icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Abrir espacios y agentes">☰</button>
-          <button className="mobile-space" onClick={() => setMenuOpen(!menuOpen)}><strong>{space.name}</strong><small>{agent?.name}</small></button>
-          <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label="Controlar permisos del agente">⚙</button>
+          <button
+            ref={menuTriggerRef}
+            className="mobile-nav-trigger"
+            type="button"
+            aria-expanded={menuOpen}
+            aria-controls="mobile-navigation"
+            aria-label={`${menuOpen ? "Cerrar" : "Abrir"} espacios y agentes. Espacio ${space.name}; agente ${agent?.name ?? "sin asignación"}`}
+            onClick={() => menuOpen ? closeMenu() : setMenuOpen(true)}
+          >
+            <span className="menu-glyph" aria-hidden="true">☰</span>
+            <span className="mobile-space"><strong>{space.name}</strong><small>{agent?.name}</small></span>
+          </button>
+          <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>⚙</button>
         </header>
 
         <header className="conversation-head">
           <div><p className="eyebrow">{space.kind} · {agent?.role}</p><h1 id="page-title">{agent?.name}</h1></div>
-          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span><button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button><button className="profile" aria-label="Abrir cuenta de María">MP</button></div>
+          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span><button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button></div>
         </header>
 
-        <div className="thread" aria-live="polite">
+        <div className="thread">
           {spaceMessages.map((message) => (
             <div className={`message ${message.from}`} key={message.id}>
-              {message.from === "agent" && <span className="message-agent">{agent?.name}</span>}
+              {message.from === "agent" && <span className="message-agent">{message.authorName ?? "Agente de esta asignación"}</span>}
               <p>{message.body}</p>
             </div>
           ))}
           {spaceActivities.map((activity) => (
             <article className={`sync-record ${activity.syncStatus}`} key={activity.id}>
               <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
-              <span>{activity.kind === "credit" ? "Sin medio de pago (fiado)" : `Medio: ${activity.paymentMethod ?? "no registrado"}`}</span>
-              {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}</span>}
-              {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola</span>}
-              {activity.syncStatus === "error" && <span>Error de sincronización: {activity.syncError ?? "no se pudo cargar"} <button type="button" onClick={() => void synchronize()}>Reintentar</button></span>}
+              <span>{activity.kind === "credit" ? "Sin medio de pago: queda fiado" : `Medio de pago: ${activity.paymentMethod ?? "no registrado"}`}</span>
+              {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}. Esto no es un respaldo.</span>}
+              {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola para subir al servidor</span>}
+              {activity.syncStatus === "error" && <span>Error al subir: {activity.syncError ?? "no se pudo conectar"} <button type="button" onClick={() => void synchronize()}>Reintentar carga</button></span>}
               {activity.syncStatus === "denied" && <span>Rechazado por el kernel · {activity.syncError} · recibo {activity.denialReceipt?.id.slice(-8)}. Ajusta el control y crea un registro nuevo.</span>}
             </article>
           ))}
@@ -609,62 +761,85 @@ export function Workbench() {
           )}
 
           {draft && (
-            <section className="proposal" aria-labelledby="proposal-title">
+            <form className="proposal" aria-labelledby="proposal-title" aria-describedby="proposal-boundary" aria-busy={saving} onSubmit={(event) => void confirm(event)} noValidate>
               <div className="proposal-head"><span>REVISIÓN FINAL</span><span className="risk">Requiere tu confirmación</span></div>
-              <h2 id="proposal-title">Confirma el movimiento exacto</h2>
+              <h2 ref={proposalTitleRef} id="proposal-title" tabIndex={-1}>Confirma el movimiento exacto</h2>
               <div className="proposal-grid">
-                <label>Tipo de movimiento
-                  <select value={draft.kind ?? ""} onChange={(event) => {
+                <label htmlFor="proposal-kind">Tipo de movimiento</label>
+                <div className="field-control">
+                  <select id="proposal-kind" value={draft.kind ?? ""} aria-invalid={Boolean(draftErrors.kind)} aria-describedby={kindFeedback ? "proposal-kind-feedback" : undefined} onChange={(event) => {
                     const kind = event.target.value === "" ? null : event.target.value as IntentKind;
                     setDraft({ ...draft, kind, kindIssue: undefined, paymentMethod: kind === "credit" ? null : draft.kind === "credit" ? null : draft.paymentMethod });
+                    setDraftErrors((current) => ({ ...current, kind: undefined, paymentMethod: undefined }));
                   }}>
                     <option value="">Elige el tipo</option>
                     {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <option key={kind} value={kind}>{labels[kind]}</option>)}
                   </select>
-                  {(!draft.kind || draft.kindIssue) && <small className="field-error">{draft.kindIssue ?? "Elige el tipo de movimiento."}</small>}
-                </label>
-                <label>Qué pasó<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
-                <label>Monto en pesos
-                  <input inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" onChange={(event) => setDraft({ ...draft, amount: event.target.value, amountIssue: undefined })} />
-                  {(draft.amountIssue || (reviewAmount && !reviewAmount.ok)) && <small className="field-error">{draft.amountIssue ?? (reviewAmount && !reviewAmount.ok ? reviewAmount.error : "")}</small>}
-                </label>
-                {(draft.kind === "credit" || draft.kind === "payment") && <label>Persona<input value={draft.person} placeholder="Nombre" onChange={(event) => setDraft({ ...draft, person: event.target.value })} /></label>}
-                {draft.kind === "credit"
-                  ? <p className="field-readonly"><strong>Medio de pago</strong><span>No corresponde: queda fiado.</span></p>
-                  : <label>Medio de pago<select value={draft.paymentMethod ?? ""} onChange={(event) => setDraft({ ...draft, paymentMethod: event.target.value as PaymentMethod })}><option value="">Elige el medio</option><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select>{!draft.paymentMethod && <small className="field-error">Elige el medio de pago.</small>}</label>}
+                  {kindFeedback && <span className={draftErrors.kind ? "field-error" : "field-hint"} id="proposal-kind-feedback">{kindFeedback}</span>}
+                </div>
+                <label htmlFor="proposal-description">Qué pasó</label>
+                <div className="field-control">
+                  <input id="proposal-description" value={draft.description} aria-invalid={Boolean(draftErrors.description)} aria-describedby={draftErrors.description ? "proposal-description-error" : undefined} onChange={(event) => updateDraft({ description: event.target.value }, "description")} />
+                  {draftErrors.description && <span className="field-error" id="proposal-description-error">{draftErrors.description}</span>}
+                </div>
+                <label htmlFor="proposal-amount">Monto en pesos</label>
+                <div className="field-control">
+                  <input id="proposal-amount" inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" aria-invalid={Boolean(draftErrors.amount)} aria-describedby={amountFeedback ? "proposal-amount-feedback" : undefined} onChange={(event) => updateDraft({ amount: event.target.value, amountIssue: undefined }, "amount")} />
+                  {amountFeedback && <span className={draftErrors.amount ? "field-error" : "field-hint"} id="proposal-amount-feedback">{amountFeedback}</span>}
+                </div>
+                {(draft.kind === "credit" || draft.kind === "payment") && <>
+                  <label htmlFor="proposal-person">Persona</label>
+                  <div className="field-control">
+                    <input id="proposal-person" value={draft.person} placeholder="Nombre" aria-invalid={Boolean(draftErrors.person)} aria-describedby={draftErrors.person ? "proposal-person-error" : undefined} onChange={(event) => updateDraft({ person: event.target.value }, "person")} />
+                    {draftErrors.person && <span className="field-error" id="proposal-person-error">{draftErrors.person}</span>}
+                  </div>
+                </>}
+                {draft.kind === "credit" ? <>
+                  <span className="field-label">Medio de pago</span>
+                  <p className="field-readonly">No corresponde: queda fiado.</p>
+                </> : <>
+                  <label htmlFor="proposal-paymentMethod">Medio de pago</label>
+                  <div className="field-control">
+                    <select id="proposal-paymentMethod" value={draft.paymentMethod ?? ""} aria-invalid={Boolean(draftErrors.paymentMethod)} aria-describedby={draftErrors.paymentMethod ? "proposal-paymentMethod-error" : undefined} onChange={(event) => updateDraft({ paymentMethod: event.target.value ? event.target.value as PaymentMethod : null }, "paymentMethod")}><option value="">Elige el medio</option><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select>
+                    {draftErrors.paymentMethod && <span className="field-error" id="proposal-paymentMethod-error">{draftErrors.paymentMethod}</span>}
+                  </div>
+                </>}
               </div>
               {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
-              <p className="proposal-note">Esto es un registro interno; no es una boleta tributaria.</p>
-              <div className="proposal-actions"><button className="secondary-button" onClick={() => setDraft(null)}>Cancelar</button><button className="primary-button" disabled={saving} onClick={confirm}>{saving ? "Guardando localmente…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
-            </section>
+              <p className="proposal-note" id="proposal-boundary">Este es un registro interno. Al guardar queda primero en este dispositivo. Si configuraste un servidor, luego se sube y el servidor confirma que lo guardó; esa confirmación no es un respaldo. No se emite ni se envía una boleta al SII.</p>
+              <div className="proposal-actions"><button className="secondary-button" type="button" onClick={cancelProposal}>Cancelar sin guardar</button><button className="primary-button" type="submit" disabled={saving}>{saving ? "Guardando en este dispositivo…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
+            </form>
           )}
         </div>
 
         <div className="composer-zone">
-          <div className="quick-actions" aria-label="Acciones rápidas">
+          <p className="sr-only" id="quick-help">Las opciones deshabilitadas requieren permiso del agente. Mientras haya una ficha abierta, primero debes guardarla o cancelarla.</p>
+          <div className="quick-actions" aria-label="Crear una ficha rápida" aria-describedby="quick-help">
             {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => {
               const allowed = agent?.capabilities.includes(requiredCapability[kind]) ?? false;
-              return <button key={kind} disabled={!allowed} title={allowed ? undefined : "Actívalo en Control de agentes"} onClick={() => propose(emptyDraft(kind))}>＋ {labels[kind]}</button>;
+              const unavailable = !allowed || Boolean(draft);
+              const reason = !allowed ? "requiere activarlo en Control de agentes" : "termina primero la ficha abierta";
+              return <button key={kind} type="button" disabled={unavailable} aria-label={unavailable ? `${labels[kind]} no disponible: ${reason}` : `Crear ficha de ${labels[kind].toLocaleLowerCase("es-CL")}`} onClick={(event) => propose(emptyDraft(kind), event.currentTarget)}>＋ {labels[kind]}</button>;
             })}
           </div>
           <form className="composer" onSubmit={send}>
-            <button type="button" className="composer-icon" aria-label="Adjuntar foto del cuaderno">＋</button>
             <label className="sr-only" htmlFor="message">Cuéntame qué pasó</label>
-            <textarea id="message" rows={1} value={composer} onChange={(event) => setComposer(event.target.value)} placeholder="Cuéntame qué pasó…" />
-            <button type="button" className="composer-icon" aria-label="Hablar">◉</button>
-            <button className="send-button" type="submit" aria-label="Enviar">↑</button>
+            <textarea ref={composerRef} id="message" rows={1} value={composer} disabled={Boolean(draft)} aria-describedby={draft ? "proposal-in-progress" : undefined} onChange={(event) => setComposer(event.target.value)} placeholder={draft ? "Termina la ficha abierta" : "Cuéntame qué pasó…"} />
+            <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim()} aria-label="Enviar y revisar">↑</button>
           </form>
-          <div className="save-status" role="status"><span className={online ? "status-dot" : "status-dot offline"} />{notice}<span>{totalToday > 0 ? `${formatClp(totalToday)} recibidos en este espacio` : "Tus espacios no mezclan datos"}</span></div>
+          {draft && <p className="sr-only" id="proposal-in-progress">Hay una ficha abierta. Guárdala o cancélala antes de escribir otro movimiento.</p>}
+          <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{notice}</p>
+          <div className="save-status"><span className={online ? "status-dot" : "status-dot offline"} aria-hidden="true" /><span className="status-copy">{notice}</span><span>{totalToday > 0 ? `${formatClp(totalToday)} recibidos en este espacio` : "Tus espacios no mezclan datos"}</span></div>
         </div>
       </section>
       {studioOpen && studioDraft && (
-        <div className="studio-backdrop" role="presentation">
-          <section className="agent-studio" role="dialog" aria-modal="true" aria-labelledby="studio-title">
+        <div className="studio-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeStudio(); }}>
+          <section className="agent-studio" role="dialog" aria-modal="true" aria-labelledby="studio-title" aria-describedby="studio-intro">
             <header className="studio-head">
               <div><p className="eyebrow">{space.name}</p><h2 id="studio-title">Control de agentes</h2></div>
-              <button className="icon-button" type="button" aria-label="Cerrar Control de agentes" onClick={() => setStudioOpen(false)}>×</button>
+              <button ref={studioCloseRef} className="icon-button" type="button" aria-label="Cerrar Control de agentes" onClick={closeStudio}>×</button>
             </header>
-            <p className="studio-intro">Esta asignación solo vive en este espacio. Tú eliges qué puede proponer; Rust comprueba permisos y límites antes de guardar cada registro.</p>
+            <p className="studio-intro" id="studio-intro">Esta asignación solo vive en este espacio. Tú eliges qué puede proponer; Rust comprueba permisos y límites antes de guardar cada registro.</p>
             <label className="studio-name">Nombre de esta asignación<input value={studioDraft.name} onChange={(event) => { setStudioDraft({ ...studioDraft, name: event.target.value }); setStudioConfirming(false); }} /></label>
             <fieldset className="capability-list">
               <legend>¿Qué puede registrar?</legend>
@@ -681,7 +856,7 @@ export function Workbench() {
               <label>Número total de registros<input inputMode="numeric" value={studioDraft.maxCommands} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value }); setStudioConfirming(false); }} /></label>
             </fieldset>
             {studioConfirming && (
-              <section className="control-preview" aria-live="polite">
+              <section className="control-preview">
                 <strong>Confirma el alcance</strong>
                 <p>“{studioDraft.name.trim()}” podrá {studioDraft.capabilities.length ? roleFor(studioDraft.capabilities).toLocaleLowerCase("es-CL") : "conversar, pero no registrar movimientos"} solo en “{space.name}”.</p>
                 <p>Cada registro tendrá un máximo de {studioMaxAmount?.ok ? formatClp(studioMaxAmount.amount) : "un monto válido"}; después de {studioDraft.maxCommands} registros, el kernel negará el siguiente con un recibo.</p>
@@ -690,11 +865,11 @@ export function Workbench() {
             )}
             {agentChanges.filter((change) => change.spaceId === spaceId && change.assignmentId === studioDraft.id).slice(-2).map((change) => (
               <p className={`control-status ${change.syncStatus}`} key={change.id}>
-                {change.syncStatus === "confirmed" ? `Aplicado por servidor · recibo ${change.remoteReceiptId?.slice(-8)}` : change.syncStatus === "error" ? `Error al aplicar: ${change.syncError}` : "Guardado localmente · aplicación en cola"}
+                {change.syncStatus === "confirmed" ? `Aplicado por el servidor · recibo ${change.remoteReceiptId?.slice(-8)}. No es un respaldo.` : change.syncStatus === "error" ? `Error al aplicar en el servidor: ${change.syncError}` : "Guardado localmente · aplicación en cola para el servidor"}
               </p>
             ))}
             <footer className="studio-actions">
-              <button className="secondary-button" type="button" onClick={() => setStudioOpen(false)}>Volver sin cambios</button>
+              <button className="secondary-button" type="button" onClick={closeStudio}>Volver sin cambios</button>
               {studioConfirming
                 ? <button className="primary-button" type="button" disabled={saving} onClick={() => void applyControl()}>{saving ? "Guardando…" : "Confirmar permisos y límites"}</button>
                 : <button className="primary-button" type="button" onClick={previewControl}>Revisar antes de aplicar</button>}
@@ -702,7 +877,7 @@ export function Workbench() {
           </section>
         </div>
       )}
-      {menuOpen && <button className="backdrop" aria-label="Cerrar menú" onClick={() => setMenuOpen(false)} />}
+      {menuOpen && <div className="backdrop" aria-hidden="true" onMouseDown={closeMenu} />}
     </main>
   );
 }
