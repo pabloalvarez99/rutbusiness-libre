@@ -43,7 +43,28 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`npm test` cubre recarga de IndexedDB, aislamiento de colas por espacio, falla de red, ACK malformado o ajeno, interrupción antes del commit local y reintento online. Rust cubre entrega duplicada, conflicto de clave, separación de ledgers, reconciliación divergente y reinicio de API usando el mismo archivo.
+`npm test` cubre recarga de IndexedDB, aislamiento de colas por espacio, falla de red, ACK malformado o ajeno, interrupción antes del commit local y reintento online. También construye el artefacto Nitro/Vercel y verifica el SSR, el enrutamiento y los assets críticos de la PWA. Rust cubre entrega duplicada, conflicto de clave, separación de ledgers, reconciliación divergente y reinicio de API usando el mismo archivo.
+
+## Desplegar la web en Vercel
+
+La forma soportada más pequeña es vinext con su adaptador Nitro oficial. Vercel sirve los assets estáticos primero y envía las rutas de aplicación a una única función SSR. El worker de Cloudflare y los comandos locales no cambian.
+
+```bash
+vercel link
+# Solo si existe una API Rust separada y alcanzable desde el navegador:
+vercel env add NEXT_PUBLIC_SYNC_API_URL preview
+vercel env add NEXT_PUBLIC_SYNC_API_URL production
+
+vercel deploy                 # preview
+curl -I https://URL-DEL-PREVIEW/
+curl -I https://URL-DEL-PREVIEW/manifest.webmanifest
+curl -I https://URL-DEL-PREVIEW/sw.js
+vercel deploy --prod          # después de verificar el preview
+```
+
+`NEXT_PUBLIC_SYNC_API_URL` se incorpora al bundle al construir y debe ser el origen HTTPS absoluto, sin ruta final, de un servicio que implemente `POST /api/v1/commands` y `POST /api/v1/spaces/{space_id}/reconciliation`, permita CORS desde el dominio web y conserve su `RUTBUSINESS_DATA_FILE`. La API actual escucha en loopback, así que alojarla por separado exige un host persistente con TLS/reverse proxy hacia ese proceso. Aun así mantiene grants estáticos, un único archivo y ninguna autenticación, réplica ni restauración: no es un backup cloud ni un límite de seguridad apto para producción.
+
+Si no existe ese servicio, no configures la variable. La PWA sigue funcionando local-first y muestra explícitamente que los registros quedan solo en el dispositivo, en vez de intentar silenciosamente el localhost de quien la visita. `.vercel`, `.env*`, tokens e identificadores de cuenta permanecen fuera de Git.
 
 ## Principios
 

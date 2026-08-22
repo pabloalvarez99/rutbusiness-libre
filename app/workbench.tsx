@@ -46,7 +46,12 @@ const agents: Agent[] = [
   { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Pedidos y gastos", spaceId: spaces[1].id },
 ];
 const CONFIRMED_BY = "0195f000-0000-7000-8000-000000000201";
-const API_BASE = process.env.NEXT_PUBLIC_SYNC_API_URL ?? "http://127.0.0.1:8080";
+const configuredApiBase = process.env.NEXT_PUBLIC_SYNC_API_URL?.trim();
+const API_BASE = configuredApiBase
+  ? configuredApiBase.replace(/\/+$/, "")
+  : process.env.NODE_ENV === "development"
+    ? "http://127.0.0.1:8080"
+    : null;
 const labels: Record<IntentKind, string> = {
   sale: "Venta",
   credit: "Fiado",
@@ -105,6 +110,10 @@ export function Workbench() {
   const syncing = useRef(false);
 
   const synchronize = useCallback(async () => {
+    if (!API_BASE) {
+      setNotice("Sin servidor de sincronización configurado. Tus registros están guardados solo en este dispositivo.");
+      return;
+    }
     if (syncing.current || !navigator.onLine) return;
     syncing.current = true;
     setNotice("Cargando registros en cola…");
@@ -291,7 +300,13 @@ export function Workbench() {
       setActivities(nextActivities);
       setMessages(nextMessages);
       setDraft(null);
-      setNotice(online ? "Guardado localmente · carga en cola" : "Guardado localmente · carga en cola hasta que vuelva internet");
+      setNotice(
+        !API_BASE
+          ? "Guardado solo en este dispositivo · servidor de sincronización no configurado"
+          : online
+            ? "Guardado localmente · carga en cola"
+            : "Guardado localmente · carga en cola hasta que vuelva internet",
+      );
       if (online) void synchronize();
     } catch {
       setNotice("Error de guardado local: no se agregó el movimiento. Revisa el almacenamiento y vuelve a intentar.");
