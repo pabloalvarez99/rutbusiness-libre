@@ -23,6 +23,8 @@
 .DS_Store
 *.pem
 *.tsbuildinfo
+/rutbusiness-api-state.json
+/.rutbusiness-api-state.json.*.tmp
 
 # debug
 npm-debug.log*

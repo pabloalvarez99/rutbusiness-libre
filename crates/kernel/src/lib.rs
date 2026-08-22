@@ -124,14 +124,25 @@ pub struct Receipt {
     pub command_key: Uuid,
     pub space_id: SpaceId,
     pub ledger_event_id: Uuid,
-    pub duplicate: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedResult {
+    pub event: LedgerEvent,
+    pub receipt: Receipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AcceptedCommand {
+    command: ConfirmedCommand,
+    result: AcceptedResult,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Engine {
     grants: HashSet<(SpaceId, AgentAssignmentId)>,
     ledger: HashMap<SpaceId, Vec<LedgerEvent>>,
-    receipts: HashMap<Uuid, Receipt>,
+    accepted: HashMap<Uuid, AcceptedCommand>,
 }
 
 impl Engine {
@@ -139,13 +150,32 @@ impl Engine {
         self.grants.insert((space, agent));
     }
 
-    pub fn execute(&mut self, command: ConfirmedCommand) -> Result<Receipt, DomainError> {
-        if let Some(receipt) = self.receipts.get(&command.idempotency_key) {
-            let mut duplicate = receipt.clone();
-            duplicate.duplicate = true;
-            return Ok(duplicate);
+    pub fn execute(&mut self, command: ConfirmedCommand) -> Result<AcceptedResult, DomainError> {
+        if let Some(accepted) = self.accepted.get(&command.idempotency_key) {
+            return if accepted.command == command {
+                Ok(accepted.result.clone())
+            } else {
+                Err(DomainError::IdempotencyConflict)
+            };
         }
-        let proposal = command.proposal;
+        let proposal = &command.proposal;
+        if proposal.amount.value() <= 0 {
+            return Err(DomainError::InvalidAmount);
+        }
+        if proposal.description.trim().is_empty() {
+            return Err(DomainError::MissingDescription);
+        }
+        if matches!(proposal.kind, IntentKind::Credit | IntentKind::Payment)
+            && proposal
+                .person
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(DomainError::MissingPerson);
+        }
+        if proposal.risk != proposal.kind.risk() {
+            return Err(DomainError::InvalidRisk);
+        }
         if !self
             .grants
             .contains(&(proposal.space_id, proposal.agent_assignment_id))
@@ -159,8 +189,8 @@ impl Engine {
             space_id: proposal.space_id,
             kind: proposal.kind,
             amount: proposal.amount,
-            description: proposal.description,
-            person: proposal.person,
+            description: proposal.description.clone(),
+            person: proposal.person.clone(),
             command_key: command.idempotency_key,
         };
         let receipt = Receipt {
@@ -168,12 +198,20 @@ impl Engine {
             command_key: command.idempotency_key,
             space_id: proposal.space_id,
             ledger_event_id: event.id,
-            duplicate: false,
+        };
+        let result = AcceptedResult {
+            event: event.clone(),
+            receipt,
         };
         events.push(event);
-        self.receipts
-            .insert(command.idempotency_key, receipt.clone());
-        Ok(receipt)
+        self.accepted.insert(
+            command.idempotency_key,
+            AcceptedCommand {
+                command,
+                result: result.clone(),
+            },
+        );
+        Ok(result)
     }
 
     pub fn ledger_for(&self, space: SpaceId) -> &[LedgerEvent] {
@@ -189,8 +227,12 @@ pub enum DomainError {
     MissingDescription,
     #[error("fiados y abonos requieren una persona")]
     MissingPerson,
+    #[error("el riesgo declarado no corresponde al tipo de movimiento")]
+    InvalidRisk,
     #[error("el agente no tiene permiso en este espacio")]
     AgentNotGranted,
+    #[error("la clave idempotente ya pertenece a otro comando")]
+    IdempotencyConflict,
 }
 
 #[cfg(test)]
@@ -235,7 +277,25 @@ mod tests {
     }
 
     #[test]
-    fn retry_is_idempotent_and_does_not_duplicate_money() {
+    fn execute_revalidates_deserialized_commands() {
+        let (space, agent) = ids();
+        let mut engine = Engine::default();
+        engine.grant(space, agent);
+        let mut proposal = sale(space, agent);
+        proposal.amount = Clp(-10);
+        assert_eq!(
+            engine.execute(ConfirmedCommand {
+                idempotency_key: Uuid::now_v7(),
+                proposal,
+                confirmed_by: Uuid::now_v7(),
+            }),
+            Err(DomainError::InvalidAmount)
+        );
+        assert!(engine.ledger_for(space).is_empty());
+    }
+
+    #[test]
+    fn retry_returns_the_exact_result_and_does_not_duplicate_money() {
         let (space, agent) = ids();
         let mut engine = Engine::default();
         engine.grant(space, agent);
@@ -246,10 +306,35 @@ mod tests {
         };
         let first = engine.execute(command.clone()).unwrap();
         let retry = engine.execute(command).unwrap();
-        assert!(!first.duplicate);
-        assert!(retry.duplicate);
-        assert_eq!(first.ledger_event_id, retry.ledger_event_id);
+        assert_eq!(first, retry);
         assert_eq!(engine.ledger_for(space).len(), 1);
+    }
+
+    #[test]
+    fn reusing_a_key_for_another_workspace_is_an_explicit_conflict() {
+        let (space_a, agent_a) = ids();
+        let (space_b, agent_b) = ids();
+        let key = Uuid::now_v7();
+        let mut engine = Engine::default();
+        engine.grant(space_a, agent_a);
+        engine.grant(space_b, agent_b);
+        engine
+            .execute(ConfirmedCommand {
+                idempotency_key: key,
+                proposal: sale(space_a, agent_a),
+                confirmed_by: Uuid::now_v7(),
+            })
+            .unwrap();
+        assert_eq!(
+            engine.execute(ConfirmedCommand {
+                idempotency_key: key,
+                proposal: sale(space_b, agent_b),
+                confirmed_by: Uuid::now_v7(),
+            }),
+            Err(DomainError::IdempotencyConflict)
+        );
+        assert_eq!(engine.ledger_for(space_a).len(), 1);
+        assert!(engine.ledger_for(space_b).is_empty());
     }
 
     #[test]

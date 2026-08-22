@@ -1,13 +1,24 @@
+import { validateAck } from "./sync-contract.ts";
+import type { OutboxItem, SyncAck } from "./sync-contract.ts";
+
 const DATABASE = "rutbusiness-local-v1";
 const STATE_STORE = "state";
 const OUTBOX_STORE = "outbox";
-const FALLBACK_KEY = "rutbusiness.local.v1";
+const FALLBACK_KEY = "rutbusiness.local.v2";
 
-type DurableState = {
-  activities: Array<{ id: string; spaceId: string; receipt: string }>;
+type SyncState = "queued" | "confirmed" | "error";
+export type DurableActivity = {
+  receipt: string;
+  spaceId: string;
+  syncStatus: SyncState;
+  syncError?: string;
+  remoteEventId?: string;
+  remoteReceiptId?: string;
+  remoteSequence?: number;
 };
-
+export type DurableState = { activities: DurableActivity[] };
 type StoredState<T> = { key: "current"; value: T; updatedAt: string };
+type FallbackEnvelope<T> = { state: T | null; outbox: OutboxItem[] };
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -18,7 +29,6 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
         const outbox = database.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
         outbox.createIndex("spaceId", "spaceId", { unique: false });
-        outbox.createIndex("status", "status", { unique: false });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -42,47 +52,145 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
   });
 }
 
+function readFallback<T>(): FallbackEnvelope<T> {
+  const raw = localStorage.getItem(FALLBACK_KEY);
+  return raw ? JSON.parse(raw) as FallbackEnvelope<T> : { state: null, outbox: [] };
+}
+
+function writeFallback<T>(envelope: FallbackEnvelope<T>): void {
+  localStorage.setItem(FALLBACK_KEY, JSON.stringify(envelope));
+}
+
 export async function loadLocalState<T>(): Promise<T | null> {
-  if (!("indexedDB" in window)) {
-    const fallback = localStorage.getItem(FALLBACK_KEY);
-    return fallback ? JSON.parse(fallback) as T : null;
-  }
+  if (!("indexedDB" in window)) return readFallback<T>().state;
+  const database = await openDatabase();
   try {
-    const database = await openDatabase();
     const transaction = database.transaction(STATE_STORE, "readonly");
     const record = await requestValue(transaction.objectStore(STATE_STORE).get("current") as IDBRequest<StoredState<T> | undefined>);
-    database.close();
     return record?.value ?? null;
-  } catch {
-    const fallback = localStorage.getItem(FALLBACK_KEY);
-    return fallback ? JSON.parse(fallback) as T : null;
+  } finally {
+    database.close();
   }
 }
 
+/** Saves non-financial UI state; it never manufactures or requeues an outbox item. */
 export async function persistLocalState<T extends DurableState>(state: T): Promise<void> {
   if (!("indexedDB" in window)) {
-    localStorage.setItem(FALLBACK_KEY, JSON.stringify(state));
+    const fallback = readFallback<T>();
+    writeFallback({ ...fallback, state });
     return;
   }
+  const database = await openDatabase();
   try {
-    const database = await openDatabase();
+    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
+    transaction.objectStore(STATE_STORE).put({ key: "current", value: state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+/** Commits the visible activity and its stable command in one durable transaction. */
+export async function enqueueLocalChange<T extends DurableState>(state: T, item: OutboxItem): Promise<void> {
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    const outbox = [...fallback.outbox.filter((candidate) => candidate.id !== item.id), item];
+    writeFallback({ state, outbox });
+    return;
+  }
+  const database = await openDatabase();
+  try {
     const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
     transaction.objectStore(STATE_STORE).put({ key: "current", value: state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
-    const outbox = transaction.objectStore(OUTBOX_STORE);
-    for (const activity of state.activities) {
-      outbox.put({
-        id: activity.receipt,
-        spaceId: activity.spaceId,
-        status: "pending",
-        kind: "ledger.activity.recorded",
-        payload: activity,
-        queuedAt: new Date().toISOString(),
-      });
-    }
+    transaction.objectStore(OUTBOX_STORE).put(item);
     await transactionDone(transaction);
+  } finally {
     database.close();
-  } catch (error) {
-    localStorage.setItem(FALLBACK_KEY, JSON.stringify(state));
-    throw error;
+  }
+}
+
+export async function listOutbox(spaceId?: string): Promise<OutboxItem[]> {
+  if (!("indexedDB" in window)) {
+    const items = readFallback<DurableState>().outbox;
+    return items.filter((item) => !spaceId || item.spaceId === spaceId);
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(OUTBOX_STORE, "readonly");
+    const store = transaction.objectStore(OUTBOX_STORE);
+    const request = spaceId ? store.index("spaceId").getAll(spaceId) : store.getAll();
+    return await requestValue(request) as OutboxItem[];
+  } finally {
+    database.close();
+  }
+}
+
+function confirmedState<T extends DurableState>(state: T, item: OutboxItem, ack: SyncAck): T {
+  return {
+    ...state,
+    activities: state.activities.map((activity) => activity.receipt === item.id ? {
+      ...activity,
+      syncStatus: "confirmed" as const,
+      syncError: undefined,
+      remoteEventId: ack.accepted_event.id,
+      remoteReceiptId: ack.receipt.id,
+      remoteSequence: ack.accepted_event.sequence,
+    } : activity),
+  };
+}
+
+/** Revalidates and atomically records confirmation before removing the durable command. */
+export async function acknowledgeOutboxItem<T extends DurableState>(item: OutboxItem, ack: SyncAck): Promise<void> {
+  validateAck(item, ack);
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    if (!fallback.state || !fallback.outbox.some((candidate) => candidate.id === item.id)) throw new Error("El registro ya no está en la cola local");
+    writeFallback({
+      state: confirmedState(fallback.state, item, ack),
+      outbox: fallback.outbox.filter((candidate) => candidate.id !== item.id),
+    });
+    return;
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const outboxStore = transaction.objectStore(OUTBOX_STORE);
+    const [stored, queued] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(outboxStore.get(item.id) as IDBRequest<OutboxItem | undefined>),
+    ]);
+    if (!stored || !queued) {
+      transaction.abort();
+      throw new Error("El registro ya no está en la cola local");
+    }
+    validateAck(queued, ack);
+    stateStore.put({ key: "current", value: confirmedState(stored.value, item, ack), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    outboxStore.delete(item.id);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+export async function markOutboxError<T extends DurableState>(item: OutboxItem, message: string): Promise<void> {
+  const update = (state: T): T => ({
+    ...state,
+    activities: state.activities.map((activity) => activity.receipt === item.id ? { ...activity, syncStatus: "error" as const, syncError: message } : activity),
+  });
+  if (!("indexedDB" in window)) {
+    const fallback = readFallback<T>();
+    if (fallback.state) writeFallback({ ...fallback, state: update(fallback.state) });
+    return;
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
+    const store = transaction.objectStore(STATE_STORE);
+    const stored = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
+    if (stored) store.put({ key: "current", value: update(stored.value), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
   }
 }

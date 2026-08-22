@@ -1,18 +1,144 @@
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
 };
-use rutbusiness_kernel::{ConfirmedCommand, Engine, Receipt};
-use serde::Serialize;
-use std::sync::Arc;
+use rutbusiness_kernel::{
+    AcceptedResult, AgentAssignmentId, ConfirmedCommand, DomainError, Engine, LedgerEvent, Receipt,
+    SpaceId,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::Mutex;
+use tower_http::cors::CorsLayer;
+use uuid::Uuid;
 
-#[derive(Clone, Default)]
+const ACK_VERSION: &str = "rutbusiness.sync.ack.v1";
+const RECONCILE_VERSION: &str = "rutbusiness.sync.reconcile.v1";
+const DEFAULT_DATA_FILE: &str = "rutbusiness-api-state.json";
+
+const DEMO_GRANTS: [(&str, &str); 3] = [
+    (
+        "0195f000-0000-7000-8000-000000000001",
+        "0195f000-0000-7000-8000-000000000101",
+    ),
+    (
+        "0195f000-0000-7000-8000-000000000001",
+        "0195f000-0000-7000-8000-000000000102",
+    ),
+    (
+        "0195f000-0000-7000-8000-000000000002",
+        "0195f000-0000-7000-8000-000000000103",
+    ),
+];
+
+#[derive(Clone)]
 struct AppState {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Mutex<DurableEngine>>,
+}
+
+#[derive(Debug)]
+struct DurableEngine {
+    path: PathBuf,
+    engine: Engine,
+}
+
+impl DurableEngine {
+    fn open(path: PathBuf) -> Result<Self, ApiError> {
+        let mut engine = if path.exists() {
+            let bytes = fs::read(&path).map_err(ApiError::storage)?;
+            serde_json::from_slice(&bytes).map_err(ApiError::storage)?
+        } else {
+            Engine::default()
+        };
+        for (space, agent) in DEMO_GRANTS {
+            engine.grant(
+                SpaceId(Uuid::parse_str(space).expect("valid demo space UUID")),
+                AgentAssignmentId(Uuid::parse_str(agent).expect("valid demo agent UUID")),
+            );
+        }
+        Ok(Self { path, engine })
+    }
+
+    fn execute(&mut self, command: ConfirmedCommand) -> Result<SyncAck, ApiError> {
+        // Mutate a clone first: a failed durable write cannot leave a memory-only acceptance.
+        let mut candidate = self.engine.clone();
+        let AcceptedResult { event, receipt } = candidate.execute(command.clone())?;
+        persist_atomically(&self.path, &candidate).map_err(ApiError::storage)?;
+        self.engine = candidate;
+        Ok(SyncAck {
+            protocol_version: ACK_VERSION,
+            space_id: command.proposal.space_id,
+            idempotency_key: command.idempotency_key,
+            accepted_event: event,
+            receipt,
+        })
+    }
+
+    fn reconcile(&self, space_id: SpaceId, request: ReconcileRequest) -> ReconcileResponse {
+        let remote = self
+            .engine
+            .ledger_for(space_id)
+            .iter()
+            .map(ReconcileEntry::from)
+            .collect::<Vec<_>>();
+        let status = if request.accepted == remote {
+            ReconcileStatus::InSync
+        } else {
+            ReconcileStatus::Diverged
+        };
+        let missing_on_client = remote
+            .iter()
+            .filter(|entry| !request.accepted.contains(entry))
+            .cloned()
+            .collect();
+        let unknown_to_server = request
+            .accepted
+            .iter()
+            .filter(|entry| !remote.contains(entry))
+            .cloned()
+            .collect();
+        ReconcileResponse {
+            protocol_version: RECONCILE_VERSION,
+            space_id,
+            status,
+            remote_sequence: remote.last().map_or(0, |entry| entry.sequence),
+            missing_on_client,
+            unknown_to_server,
+        }
+    }
+}
+
+fn persist_atomically(path: &Path, engine: &Engine) -> Result<(), std::io::Error> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("state"),
+        Uuid::now_v7()
+    ));
+    let result = (|| {
+        let bytes = serde_json::to_vec(engine).map_err(std::io::Error::other)?;
+        let mut file = File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)?;
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 #[derive(Serialize)]
@@ -20,14 +146,72 @@ struct Health {
     status: &'static str,
     service: &'static str,
     version: &'static str,
+    persistence: &'static str,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct SyncAck {
+    protocol_version: &'static str,
+    space_id: SpaceId,
+    idempotency_key: Uuid,
+    accepted_event: LedgerEvent,
+    receipt: Receipt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ReconcileEntry {
+    idempotency_key: Uuid,
+    event_id: Uuid,
+    sequence: u64,
+}
+
+impl From<&LedgerEvent> for ReconcileEntry {
+    fn from(event: &LedgerEvent) -> Self {
+        Self {
+            idempotency_key: event.command_key,
+            event_id: event.id,
+            sequence: event.sequence,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReconcileRequest {
+    protocol_version: String,
+    accepted: Vec<ReconcileEntry>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ReconcileStatus {
+    InSync,
+    Diverged,
+}
+
+#[derive(Debug, Serialize)]
+struct ReconcileResponse {
+    protocol_version: &'static str,
+    space_id: SpaceId,
+    status: ReconcileStatus,
+    remote_sequence: u64,
+    missing_on_client: Vec<ReconcileEntry>,
+    unknown_to_server: Vec<ReconcileEntry>,
 }
 
 #[tokio::main]
 async fn main() {
+    let data_file = std::env::var_os("RUTBUSINESS_DATA_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_FILE));
+    let durable = DurableEngine::open(data_file).expect("open durable API state");
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/v1/commands", post(execute))
-        .with_state(AppState::default());
+        .route("/api/v1/spaces/{space_id}/reconciliation", post(reconcile))
+        .layer(CorsLayer::permissive())
+        .with_state(AppState {
+            engine: Arc::new(Mutex::new(durable)),
+        });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
         .await
         .expect("bind API");
@@ -43,29 +227,167 @@ async fn health() -> Json<Health> {
         status: "ok",
         service: "rutbusiness-api",
         version: env!("CARGO_PKG_VERSION"),
+        persistence: "fsync-atomic-json-v1",
     })
 }
 
 async fn execute(
     State(state): State<AppState>,
     Json(command): Json<ConfirmedCommand>,
-) -> Result<Json<Receipt>, ApiError> {
-    state
-        .engine
-        .lock()
-        .await
-        .execute(command)
-        .map(Json)
-        .map_err(|error| ApiError(error.to_string()))
+) -> Result<Json<SyncAck>, ApiError> {
+    state.engine.lock().await.execute(command).map(Json)
 }
 
-struct ApiError(String);
+async fn reconcile(
+    State(state): State<AppState>,
+    AxumPath(space_id): AxumPath<Uuid>,
+    Json(request): Json<ReconcileRequest>,
+) -> Result<Json<ReconcileResponse>, ApiError> {
+    if request.protocol_version != RECONCILE_VERSION {
+        return Err(ApiError::bad_request(
+            "versión de reconciliación no compatible",
+        ));
+    }
+    Ok(Json(
+        state
+            .engine
+            .lock()
+            .await
+            .reconcile(SpaceId(space_id), request),
+    ))
+}
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn storage(error: impl std::fmt::Display) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: format!("no se pudo confirmar el almacenamiento durable: {error}"),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<DomainError> for ApiError {
+    fn from(error: DomainError) -> Self {
+        Self {
+            status: if error == DomainError::IdempotencyConflict {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            },
+            message: error.to_string(),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({ "error": self.0 })),
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rutbusiness_kernel::{Clp, IntentKind, Proposal};
+
+    fn test_path() -> PathBuf {
+        std::env::temp_dir().join(format!("rutbusiness-api-test-{}.json", Uuid::now_v7()))
+    }
+
+    fn command(space: SpaceId, agent: AgentAssignmentId, key: Uuid) -> ConfirmedCommand {
+        ConfirmedCommand {
+            idempotency_key: key,
+            proposal: Proposal::new(
+                space,
+                agent,
+                IntentKind::Sale,
+                "Tomates",
+                Clp::positive(4_500).unwrap(),
+                None,
+            )
+            .unwrap(),
+            confirmed_by: Uuid::now_v7(),
+        }
+    }
+
+    #[test]
+    fn retry_after_server_restart_returns_the_identical_ack() {
+        let path = test_path();
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+        let command = command(space, agent, Uuid::now_v7());
+        let first = DurableEngine::open(path.clone())
+            .unwrap()
+            .execute(command.clone())
+            .unwrap();
+        let json = serde_json::to_value(&first).unwrap();
+        assert_eq!(json["protocol_version"], ACK_VERSION);
+        assert_eq!(json["space_id"], command.proposal.space_id.0.to_string());
+        assert_eq!(json["idempotency_key"], command.idempotency_key.to_string());
+        assert_eq!(
+            json["accepted_event"]["command_key"],
+            json["idempotency_key"]
+        );
+        assert_eq!(
+            json["receipt"]["ledger_event_id"],
+            json["accepted_event"]["id"]
+        );
+        let mut restarted = DurableEngine::open(path.clone()).unwrap();
+        let retry = restarted.execute(command).unwrap();
+        assert_eq!(first, retry);
+        assert_eq!(restarted.engine.ledger_for(space).len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reconciliation_is_space_scoped_and_reports_divergence_without_merging() {
+        let path = test_path();
+        let space_a = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent_a = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+        let space_b = SpaceId(Uuid::parse_str(DEMO_GRANTS[2].0).unwrap());
+        let mut durable = DurableEngine::open(path.clone()).unwrap();
+        let ack = durable
+            .execute(command(space_a, agent_a, Uuid::now_v7()))
+            .unwrap();
+        let response = durable.reconcile(
+            space_a,
+            ReconcileRequest {
+                protocol_version: RECONCILE_VERSION.to_owned(),
+                accepted: vec![],
+            },
+        );
+        assert_eq!(response.status, ReconcileStatus::Diverged);
+        assert_eq!(response.missing_on_client.len(), 1);
+        assert_eq!(
+            response.missing_on_client[0].event_id,
+            ack.accepted_event.id
+        );
+        let other = durable.reconcile(
+            space_b,
+            ReconcileRequest {
+                protocol_version: RECONCILE_VERSION.to_owned(),
+                accepted: vec![],
+            },
+        );
+        assert_eq!(other.status, ReconcileStatus::InSync);
+        assert!(durable.engine.ledger_for(space_b).is_empty());
+        fs::remove_file(path).unwrap();
     }
 }

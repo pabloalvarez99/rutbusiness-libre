@@ -1,7 +1,15 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { loadLocalState, persistLocalState } from "./local-store";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  acknowledgeOutboxItem,
+  enqueueLocalChange,
+  listOutbox,
+  loadLocalState,
+  markOutboxError,
+} from "./local-store";
+import { drainOutbox, RECONCILE_VERSION } from "./sync-contract";
+import type { ConfirmedCommand, OutboxItem } from "./sync-contract";
 
 type IntentKind = "sale" | "credit" | "payment" | "expense";
 type Space = { id: string; name: string; kind: "negocio" | "proyecto" };
@@ -13,19 +21,32 @@ type Draft = {
   person: string;
   paymentMethod: "efectivo" | "transferencia" | "otro";
 };
-type Activity = Draft & { id: string; spaceId: string; amountClp: number; createdAt: string; receipt: string };
+type Activity = Draft & {
+  id: string;
+  spaceId: string;
+  amountClp: number;
+  createdAt: string;
+  receipt: string;
+  syncStatus: "queued" | "confirmed" | "error";
+  syncError?: string;
+  remoteEventId?: string;
+  remoteReceiptId?: string;
+  remoteSequence?: number;
+};
 type Message = { id: string; from: "person" | "agent"; body: string };
-type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; pendingSync: number };
+type PersistedState = { activities: Activity[]; messages: Record<string, Message[]> };
 
 const spaces: Space[] = [
-  { id: "feria", name: "Feria del sábado", kind: "negocio" },
-  { id: "costuras", name: "Taller de costuras", kind: "proyecto" },
+  { id: "0195f000-0000-7000-8000-000000000001", name: "Feria del sábado", kind: "negocio" },
+  { id: "0195f000-0000-7000-8000-000000000002", name: "Taller de costuras", kind: "proyecto" },
 ];
 const agents: Agent[] = [
-  { id: "ayudante-feria", name: "Mi ayudante", role: "Ventas y caja", spaceId: "feria" },
-  { id: "cobranzas", name: "Cobranzas", role: "Fiados y abonos", spaceId: "feria" },
-  { id: "ayudante-taller", name: "Ayudante del taller", role: "Pedidos y gastos", spaceId: "costuras" },
+  { id: "0195f000-0000-7000-8000-000000000101", name: "Mi ayudante", role: "Ventas y caja", spaceId: spaces[0].id },
+  { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: spaces[0].id },
+  { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Pedidos y gastos", spaceId: spaces[1].id },
 ];
+const CONFIRMED_BY = "0195f000-0000-7000-8000-000000000201";
+const API_BASE = process.env.NEXT_PUBLIC_SYNC_API_URL ?? "http://127.0.0.1:8080";
 const labels: Record<IntentKind, string> = {
   sale: "Venta",
   credit: "Fiado",
@@ -33,17 +54,18 @@ const labels: Record<IntentKind, string> = {
   expense: "Gasto",
 };
 const initialMessages: Record<string, Message[]> = {
-  feria: [{ id: "welcome-feria", from: "agent", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
-  costuras: [{ id: "welcome-taller", from: "agent", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
+  [spaces[0].id]: [{ id: "welcome-feria", from: "agent", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
+  [spaces[1].id]: [{ id: "welcome-taller", from: "agent", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
 };
 
-function id(prefix: string) {
-  return `${prefix}-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now()}`;
+function id() {
+  return crypto.randomUUID();
 }
 
 function parseClp(value: string) {
   const digits = value.replace(/[^0-9]/g, "");
-  return digits ? Number.parseInt(digits, 10) : 0;
+  const amount = digits ? Number.parseInt(digits, 10) : 0;
+  return Number.isSafeInteger(amount) ? amount : 0;
 }
 
 function formatClp(value: number) {
@@ -74,13 +96,81 @@ export function Workbench() {
   const [agentId, setAgentId] = useState(agents[0].id);
   const [messages, setMessages] = useState<Record<string, Message[]>>(initialMessages);
   const [activities, setActivities] = useState<Activity[]>([]);
-  const [pendingSync, setPendingSync] = useState(0);
   const [composer, setComposer] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
   const [online, setOnline] = useState(true);
   const [notice, setNotice] = useState("Listo para trabajar");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
+  const syncing = useRef(false);
+
+  const synchronize = useCallback(async () => {
+    if (syncing.current || !navigator.onLine) return;
+    syncing.current = true;
+    setNotice("Cargando registros en cola…");
+    try {
+      const items = await listOutbox();
+      const result = await drainOutbox(items, {
+        send: async (item: OutboxItem) => {
+          const controller = new AbortController();
+          const timeout = window.setTimeout(() => controller.abort(), 10_000);
+          try {
+            const response = await fetch(`${API_BASE}/api/v1/commands`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(item.command),
+              signal: controller.signal,
+            });
+            const body: unknown = await response.json().catch(() => null);
+            if (!response.ok) {
+              const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
+              throw new Error(detail);
+            }
+            return body;
+          } finally {
+            window.clearTimeout(timeout);
+          }
+        },
+        acknowledge: (item, ack) => acknowledgeOutboxItem<PersistedState>(item, ack),
+        fail: (item, message) => markOutboxError<PersistedState>(item, message),
+      });
+      const stored = await loadLocalState<PersistedState>();
+      if (stored) {
+        setActivities(stored.activities);
+        setMessages({ ...initialMessages, ...stored.messages });
+      }
+      let diverged = false;
+      for (const candidate of spaces) {
+        const accepted = (stored?.activities ?? [])
+          .filter((activity) => activity.spaceId === candidate.id && activity.syncStatus === "confirmed")
+          .sort((left, right) => (left.remoteSequence ?? 0) - (right.remoteSequence ?? 0))
+          .map((activity) => ({
+            idempotency_key: activity.receipt,
+            event_id: activity.remoteEventId,
+            sequence: activity.remoteSequence,
+          }));
+        const response = await fetch(`${API_BASE}/api/v1/spaces/${candidate.id}/reconciliation`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: RECONCILE_VERSION, accepted }),
+        });
+        const reconciliation: unknown = await response.json().catch(() => null);
+        if (!response.ok || !reconciliation || typeof reconciliation !== "object") throw new Error("No pudimos verificar la conciliación remota");
+        const record = reconciliation as Record<string, unknown>;
+        if (record.protocol_version !== RECONCILE_VERSION || record.space_id !== candidate.id) throw new Error("La conciliación respondió para otro espacio");
+        if (record.status === "diverged") diverged = true;
+        else if (record.status !== "in_sync") throw new Error("Estado de conciliación desconocido");
+      }
+      if (diverged) setNotice("Error de sincronización: los registros locales y remotos difieren. No se mezcló ni reemplazó dinero; revisa este espacio.");
+      else if (result.confirmed > 0) setNotice(`${result.confirmed} registro${result.confirmed === 1 ? "" : "s"} confirmado${result.confirmed === 1 ? "" : "s"} por el servidor`);
+      else if (result.failed > 0) setNotice("Error de sincronización. Tus registros siguen en cola; toca Reintentar.");
+      else setNotice("Todo lo cargado está confirmado por el servidor");
+    } catch (error) {
+      setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. Los registros siguen guardados localmente.`);
+    } finally {
+      syncing.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -90,16 +180,14 @@ export function Workbench() {
       if (state) {
         setActivities(state.activities ?? []);
         setMessages({ ...initialMessages, ...(state.messages ?? {}) });
-        setPendingSync(state.pendingSync ?? 0);
       }
-      setHydrated(true);
+      if (navigator.onLine) void synchronize();
     }).catch(() => {
       if (!active) return;
       setNotice("No pudimos leer los datos anteriores; no se borró nada");
-      setHydrated(true);
     });
-    const connect = () => { setOnline(true); setNotice("Volvió internet. Tus registros siguen guardados aquí."); };
-    const disconnect = () => { setOnline(false); setNotice("Sin internet. Puedes seguir trabajando."); };
+    const connect = () => { setOnline(true); setNotice("Volvió internet. Reintentando la carga en cola…"); void synchronize(); };
+    const disconnect = () => { setOnline(false); setNotice("Sin internet. Puedes seguir trabajando; cada carga quedará en cola."); };
     window.addEventListener("online", connect);
     window.addEventListener("offline", disconnect);
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
@@ -108,19 +196,15 @@ export function Workbench() {
       window.removeEventListener("online", connect);
       window.removeEventListener("offline", disconnect);
     };
-  }, []);
+  }, [synchronize]);
 
-  useEffect(() => {
-    if (!hydrated) return;
-    const state: PersistedState = { activities, messages, pendingSync };
-    void persistLocalState(state).catch(() => setNotice("Guardado de emergencia activo; revisaremos el almacenamiento"));
-  }, [activities, hydrated, messages, pendingSync]);
 
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const availableAgents = agents.filter((agent) => agent.spaceId === spaceId);
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
   const spaceMessages = messages[spaceId] ?? [];
   const spaceActivities = activities.filter((activity) => activity.spaceId === spaceId).slice().reverse();
+  const pendingSync = activities.filter((activity) => activity.syncStatus !== "confirmed").length;
   const totalToday = useMemo(
     () => spaceActivities.filter((item) => item.kind === "sale" || item.kind === "payment").reduce((sum, item) => sum + item.amountClp, 0),
     [spaceActivities],
@@ -146,14 +230,14 @@ export function Workbench() {
     if (!text) return;
     setMessages((current) => ({
       ...current,
-      [spaceId]: [...(current[spaceId] ?? []), { id: id("message"), from: "person", body: text }],
+      [spaceId]: [...(current[spaceId] ?? []), { id: id(), from: "person", body: text }],
     }));
     propose(inferDraft(text));
     setComposer("");
   }
 
-  function confirm() {
-    if (!draft) return;
+  async function confirm() {
+    if (!draft || !agent || saving) return;
     const amountClp = parseClp(draft.amount);
     if (!draft.description.trim() || amountClp <= 0) {
       setNotice("Falta una descripción y un monto mayor que cero");
@@ -163,20 +247,57 @@ export function Workbench() {
       setNotice("Indica quién recibió el fiado o hizo el abono");
       return;
     }
-    const receipt = id("recibo");
-    const activity: Activity = { ...draft, id: id("movimiento"), spaceId, amountClp, createdAt: new Date().toISOString(), receipt };
-    setActivities((current) => [...current, activity]);
-    setPendingSync((count) => count + 1);
-    setMessages((current) => ({
-      ...current,
-      [spaceId]: [...(current[spaceId] ?? []), {
-        id: id("message"),
-        from: "agent",
-        body: `${labels[draft.kind]} guardado en este teléfono por ${formatClp(amountClp)}. Recibo ${receipt.slice(-8)}.`,
+    setSaving(true);
+    const receipt = id();
+    const activity: Activity = {
+      ...draft,
+      id: id(),
+      spaceId,
+      amountClp,
+      createdAt: new Date().toISOString(),
+      receipt,
+      syncStatus: "queued",
+    };
+    const nextActivities = [...activities, activity];
+    const nextMessages = {
+      ...messages,
+      [spaceId]: [...(messages[spaceId] ?? []), {
+        id: id(),
+        from: "agent" as const,
+        body: `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
       }],
-    }));
-    setDraft(null);
-    setNotice(online ? "Guardado aquí · pendiente de respaldo" : "Guardado aquí · se respaldará cuando vuelva internet");
+    };
+    const command: ConfirmedCommand = {
+      idempotency_key: receipt,
+      proposal: {
+        id: activity.id,
+        space_id: spaceId,
+        agent_assignment_id: agent.id,
+        kind: draft.kind,
+        description: draft.description.trim(),
+        amount: amountClp,
+        person: draft.person.trim() || null,
+        risk: "amber",
+      },
+      confirmed_by: CONFIRMED_BY,
+    };
+    try {
+      await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages }, {
+        id: receipt,
+        spaceId,
+        command,
+        queuedAt: activity.createdAt,
+      });
+      setActivities(nextActivities);
+      setMessages(nextMessages);
+      setDraft(null);
+      setNotice(online ? "Guardado localmente · carga en cola" : "Guardado localmente · carga en cola hasta que vuelva internet");
+      if (online) void synchronize();
+    } catch {
+      setNotice("Error de guardado local: no se agregó el movimiento. Revisa el almacenamiento y vuelve a intentar.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -204,7 +325,7 @@ export function Workbench() {
           ))}
           <button className="side-item quiet" type="button"><span aria-hidden="true">＋</span> Crear agente</button>
         </div>
-        <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} por respaldar</small></div>
+        <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola de carga</small></div>
       </aside>
 
       <section className="conversation" aria-labelledby="page-title">
@@ -226,6 +347,14 @@ export function Workbench() {
               <p>{message.body}</p>
             </div>
           ))}
+          {spaceActivities.map((activity) => (
+            <article className={`sync-record ${activity.syncStatus}`} key={activity.id}>
+              <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
+              {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}</span>}
+              {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola</span>}
+              {activity.syncStatus === "error" && <span>Error de sincronización: {activity.syncError ?? "no se pudo cargar"} <button type="button" onClick={() => void synchronize()}>Reintentar</button></span>}
+            </article>
+          ))}
           {spaceActivities.length === 0 && spaceMessages.length === 1 && (
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
@@ -245,7 +374,7 @@ export function Workbench() {
                 <label>Medio<select value={draft.paymentMethod} onChange={(event) => setDraft({ ...draft, paymentMethod: event.target.value as Draft["paymentMethod"] })}><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select></label>
               </div>
               <p className="proposal-note">Esto es un registro interno; no es una boleta tributaria.</p>
-              <div className="proposal-actions"><button className="secondary-button" onClick={() => setDraft(null)}>Cancelar</button><button className="primary-button" onClick={confirm}>Guardar {labels[draft.kind].toLocaleLowerCase("es-CL")}</button></div>
+              <div className="proposal-actions"><button className="secondary-button" onClick={() => setDraft(null)}>Cancelar</button><button className="primary-button" disabled={saving} onClick={confirm}>{saving ? "Guardando localmente…" : `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")}`}</button></div>
             </section>
           )}
         </div>
