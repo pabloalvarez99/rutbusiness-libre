@@ -5,6 +5,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The executable offline-sync contract and its durability limits are documented in `docs/architecture.md`; keep UI and roadmap claims within those limits.
 - `contracts/` is the sole v2 wire owner; keep Rust/TypeScript validation and `contracts/fixtures/canonicalization.v2.json` in lockstep. `/api/v2` is not active.
 - Run the complete cross-runtime gate in `README.md#verificar`; `npm test` includes real IndexedDB outbox/reload tests and Rust includes the frozen v1 HTTP fixture.
+- PostgreSQL is an opt-in v2 storage foundation, not an API backend. Its roles, migration/rollback contract, and mandatory containerized RLS gate are in `docs/postgresql.md`; `cargo test --workspace` alone proves only SQLite conformance.
 
 ## Maintaining this file
 

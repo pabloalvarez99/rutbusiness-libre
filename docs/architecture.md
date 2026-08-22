@@ -27,13 +27,17 @@
 
 Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en la conversación y código determinista aplica una de las cuatro operaciones existentes.
 
-## Fundación de contrato de fase 4 (implementada, no desplegada)
+## Fundación de contrato y persistencia de fase 4 (implementada, no desplegada)
 
 `contracts/` es el único dueño wire v2. Su JSON Schema 2020-12 y OpenAPI 3.1, tipos/validadores TypeScript y crate Rust comparten `contracts/fixtures/canonicalization.v2.json`. Ese corpus fija aceptación/rechazo, Unicode NFC, UUID canónico, límites numéricos, cambio de un solo campo, bytes canónicos y SHA-256.
 
 `rutbusiness.command.v2` usa objetos cerrados e IDs explícitos. CLP, secuencias y presupuestos cruzan el wire como strings decimales canónicos; espacio, asignación, grant/version, capacidad, snapshot de presupuesto y toda la economía forman el material del digest. No acepta identidad de confirmer: un adapter futuro deberá derivarla de autorización de servidor. ACK/evento/recibo repiten el binding completo. Errores llevan código estable y retryability fija; páginas, conciliación y manifest de exportación son formas estrictas de fundación.
 
-No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio.
+`crates/application` posee el único `EconomicPersistencePort` v2 y `crates/storage` aporta dos adapters. Ambos verifican `CommandV2` y convierten sus hechos al mismo `decide_financial` puro; no hay validación económica por motor. SQLite es el corpus local durable de la fundación. PostgreSQL solo se construye de forma explícita y separa URL de dueño de URL runtime. Cada transacción runtime hace `SET LOCAL ROLE rutbusiness_app` y fija contexto autenticado de espacio/asignación; todas sus tablas usan `ENABLE` + `FORCE ROW LEVEL SECURITY`, y la role no posee tablas ni puede hacer bypass.
+
+Comando, incremento de presupuesto, evento, recibo, ACK durable y fila de feed se confirman juntos. La secuencia se bloquea e incrementa por espacio; el cursor usa esa secuencia, no tiempo ni UUID. Replays concurrentes se serializan por scope+clave y devuelven el ACK original si el digest coincide; otro digest falla. Eventos, recibos, ACKs y feed rechazan update/delete. `compensates_event_id` reserva la relación append-only, pero ningún wire command público de corrección/reversa se inventa en este slice. ACKs de consumidor apuntan por FK a una fila existente y solo avanzan.
+
+No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. La operación de esta fundación está en `docs/postgresql.md`.
 
 ## Capas actuales
 
@@ -43,7 +47,8 @@ No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-d
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
 - **API Rust:** adapter Axum `/api/v1`, loopback, mutex de proceso y port de snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
-- **Cloud (no implementado):** autenticación, PostgreSQL/RLS, réplica, cifrado, backups y restore siguen fuera de este slice.
+- **Persistencia v2 opt-in:** port en `crates/application`; adapters SQLite y PostgreSQL/RLS más migraciones en `crates/storage`. No está conectado a rutas HTTP.
+- **Cloud (no implementado):** autenticación, exposición de servicio, réplica, cifrado, backups y restore siguen fuera de este slice.
 
 ## Contratos e invariantes ejecutables v1
 
@@ -66,4 +71,4 @@ El reinicio probado abre el mismo archivo y devuelve el ACK idéntico sin duplic
 - `crates/kernel`: decisión pura más aggregate v1 compatible para snapshots existentes.
 - `crates/application`: orquestación candidata→port→publicación.
 - `crates/api`: adapter HTTP v1 y port JSON local de durabilidad acotada.
-- `crates/storage-*` no existe; un adapter de base de datos solo se añadirá con una fase aprobada y su evidencia.
+- `crates/storage`: dos adapters conformes del port económico de aplicación; migraciones y gate RLS viven junto al adapter, sin activar `/api/v2`.

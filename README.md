@@ -4,7 +4,7 @@ Un espacio local-first para que cualquier persona organice sus negocios, proyect
 
 ## Estado
 
-Fases 1, 2 y 3 ejecutables, más la fundación de contratos de fase 4 (sin activar cloud):
+Fases 1, 2 y 3 ejecutables, más contratos y persistencia opt-in de fase 4 (sin activar cloud):
 
 - experiencia web/PWA móvil y accesible;
 - múltiples espacios y agentes con contexto visible;
@@ -18,7 +18,8 @@ Fases 1, 2 y 3 ejecutables, más la fundación de contratos de fase 4 (sin activ
 - una cola local ordenada para movimientos y controles: una revocación offline llega al kernel antes de cualquier comando creado después de ella;
 - API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder cada ACK o rechazo durable;
 - comportamiento `/api/v1` congelado por fixtures HTTP black-box, core de decisión puro y orquestación durable tras un port de aplicación;
-- contratos wire v2 cerrados en `contracts/`: JSON Schema/OpenAPI, tipos estrictos Rust/TypeScript y corpus golden común para canonicalización y SHA-256. No existen rutas `/api/v2` activas en este slice.
+- contratos wire v2 cerrados en `contracts/`: JSON Schema/OpenAPI, tipos estrictos Rust/TypeScript y corpus golden común para canonicalización y SHA-256. No existen rutas `/api/v2` activas en este slice;
+- un port económico v2 con adapters conformes SQLite/PostgreSQL, migraciones append-only, ACK/feed atómicos y PostgreSQL con roles mínimos más `FORCE RLS` por espacio y asignación. Es una biblioteca opt-in: la PWA y `/api/v1` continúan usando el comportamiento local anterior.
 
 La confirmación remota de este slice significa que la API local persistió el evento en su archivo; no significa backup cloud. No hay réplica, restore ensayado, autenticación ni almacenamiento multiusuario. El proceso puede reiniciarse conservando idempotencia si vuelve a usar el mismo `RUTBUSINESS_DATA_FILE`; perder o corromper ese único archivo queda fuera de esta fase y se muestra como error, nunca como datos respaldados.
 
@@ -48,9 +49,13 @@ npm test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# Gate separado, destructivo solo sobre su contenedor efímero:
+./scripts/test-postgres.sh
 ```
 
-`npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo.
+`npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo. El crate de storage ejecuta siempre el corpus SQLite; `./scripts/test-postgres.sh` ejecuta ese mismo corpus y las pruebas negativas de roles/`FORCE RLS` en PostgreSQL 17 efímero. No se considera verificado PostgreSQL si se omite ese comando.
+
+Activación, roles, migración, límites, prueba y rollback de la fundación opt-in: [`docs/postgresql.md`](docs/postgresql.md).
 
 ## Desplegar la web en Vercel
 

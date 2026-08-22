@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rutbusiness-contracts = { path = "../../contracts/rust" }
 rutbusiness-kernel = { path = "../kernel" }
 thiserror.workspace = true
 uuid.workspace = true

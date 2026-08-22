@@ -2,6 +2,7 @@
 //! The kernel decides from supplied facts; this layer supplies nondeterministic
 //! metadata and publishes state only after the port confirms persistence.
 
+use rutbusiness_contracts::{AckV2, ChangePageV2, CommandV2, ExportManifestV2, ReceiptV2};
 use rutbusiness_kernel::{
     ConfirmedCommand, ControlCommand, ControlReceipt, DomainError, Engine, ExecutionDecision,
 };
@@ -15,6 +16,82 @@ pub trait SnapshotPort {
     /// Must return only after the candidate snapshot meets the adapter's
     /// durability contract. A failure leaves the live application state intact.
     fn persist(&mut self, candidate: &Engine) -> Result<(), Self::Error>;
+}
+
+/// Server-derived identity installed transaction-locally by a v2 adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticatedContext {
+    pub space_id: Uuid,
+    pub agent_assignment_id: Uuid,
+    pub server_confirmer_id: Uuid,
+}
+
+/// Nondeterministic facts supplied to persistence after authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionMetadata {
+    pub event_id: Uuid,
+    pub receipt_id: Uuid,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumerAck {
+    pub consumer_id: Uuid,
+    pub last_sequence: u64,
+    pub acknowledged_at: String,
+}
+
+/// Sole application-owned v2 economic persistence port. Implementations make
+/// command, event, receipt, server ACK and change-feed publication atomic.
+#[allow(async_fn_in_trait)]
+pub trait EconomicPersistencePort: Send + Sync {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    async fn apply(
+        &self,
+        context: AuthenticatedContext,
+        command: &CommandV2,
+        metadata: DecisionMetadata,
+    ) -> Result<AckV2, Self::Error>;
+
+    async fn changes(
+        &self,
+        context: AuthenticatedContext,
+        after_sequence: u64,
+        limit: u32,
+    ) -> Result<ChangePageV2, Self::Error>;
+
+    async fn acknowledge(
+        &self,
+        context: AuthenticatedContext,
+        consumer_id: Uuid,
+        sequence: u64,
+        acknowledged_at: &str,
+    ) -> Result<ConsumerAck, Self::Error>;
+
+    async fn consumer_ack(
+        &self,
+        context: AuthenticatedContext,
+        consumer_id: Uuid,
+    ) -> Result<Option<ConsumerAck>, Self::Error>;
+
+    async fn receipt(
+        &self,
+        context: AuthenticatedContext,
+        command_id: Uuid,
+    ) -> Result<Option<ReceiptV2>, Self::Error>;
+
+    async fn store_export_manifest(
+        &self,
+        context: AuthenticatedContext,
+        manifest: &ExportManifestV2,
+    ) -> Result<ExportManifestV2, Self::Error>;
+
+    async fn export_manifest(
+        &self,
+        context: AuthenticatedContext,
+        export_id: Uuid,
+    ) -> Result<Option<ExportManifestV2>, Self::Error>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
