@@ -252,26 +252,53 @@
     "ExportFileV2": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "media_type", "bytes", "sha256"],
+      "required": ["path", "media_type", "bytes", "records", "sha256"],
       "properties": {
         "path": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*$" },
         "media_type": { "type": "string", "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$" },
         "bytes": { "$ref": "#/$defs/U64Decimal" },
+        "records": { "$ref": "#/$defs/U64Decimal" },
         "sha256": { "$ref": "#/$defs/Sha256" }
       }
     },
     "ExportManifestV2": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["protocol_version", "export_id", "account_id", "created_at", "schema_version", "files", "root_digest"],
+      "required": ["protocol_version", "canonicalization", "export_id", "account_id", "space_id", "created_at", "contract_version", "schema_version", "sequence_start", "sequence_end", "next_sequence", "total_records", "files", "root_digest"],
       "properties": {
         "protocol_version": { "const": "rutbusiness.export-manifest.v2" },
+        "canonicalization": { "const": "rutbusiness.canonical-json.v1" },
         "export_id": { "$ref": "#/$defs/Uuid" },
         "account_id": { "$ref": "#/$defs/Uuid" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
         "created_at": { "$ref": "#/$defs/Timestamp" },
-        "schema_version": { "const": "2" },
+        "contract_version": { "const": "rutbusiness.command.v2" },
+        "schema_version": { "const": "rutbusiness.persistence.v1" },
+        "sequence_start": { "$ref": "#/$defs/U64Decimal" },
+        "sequence_end": { "$ref": "#/$defs/U64Decimal" },
+        "next_sequence": { "$ref": "#/$defs/PositiveU64Decimal" },
+        "total_records": { "$ref": "#/$defs/U64Decimal" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/ExportFileV2" } },
         "root_digest": { "$ref": "#/$defs/Sha256" }
+      }
+    },
+    "BackupFileV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "content"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*$" },
+        "content": { "type": "string" }
+      }
+    },
+    "BackupBundleV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "manifest", "files"],
+      "properties": {
+        "protocol_version": { "const": "rutbusiness.backup-bundle.v2" },
+        "manifest": { "$ref": "#/$defs/ExportManifestV2" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/BackupFileV2" } }
       }
     }
   },
@@ -282,6 +309,7 @@
     { "$ref": "#/$defs/ChangePageV2" },
     { "$ref": "#/$defs/ReconciliationRequestV2" },
     { "$ref": "#/$defs/ReconciliationV2" },
-    { "$ref": "#/$defs/ExportManifestV2" }
+    { "$ref": "#/$defs/ExportManifestV2" },
+    { "$ref": "#/$defs/BackupBundleV2" }
   ]
 }

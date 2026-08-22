@@ -2,10 +2,13 @@
 //! The kernel decides from supplied facts; this layer supplies nondeterministic
 //! metadata and publishes state only after the port confirms persistence.
 
-use rutbusiness_contracts::{AckV2, ChangePageV2, CommandV2, ExportManifestV2, ReceiptV2};
+use rutbusiness_contracts::{
+    AckV2, CapabilityV2, ChangePageV2, CommandV2, ExportManifestV2, Nullable, ReceiptV2,
+};
 use rutbusiness_kernel::{
     ConfirmedCommand, ControlCommand, ControlReceipt, DomainError, Engine, ExecutionDecision,
 };
+use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
@@ -92,6 +95,100 @@ pub trait EconomicPersistencePort: Send + Sync {
         context: AuthenticatedContext,
         export_id: Uuid,
     ) -> Result<Option<ExportManifestV2>, Self::Error>;
+}
+
+/// Canonical, storage-independent corpus used by local backup/export and
+/// restore. Every field is explicitly allowlisted; opaque metadata, sessions,
+/// credentials, secrets, and key material are not part of this boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceBackupRow {
+    pub account_id: String,
+    pub space_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentBackupRow {
+    pub space_id: String,
+    pub agent_assignment_id: String,
+    pub display_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantBackupRow {
+    pub space_id: String,
+    pub agent_assignment_id: String,
+    pub grant_id: String,
+    pub grant_version: String,
+    pub capability: CapabilityV2,
+    pub max_command_clp: String,
+    pub max_commands: String,
+    pub executed_commands: String,
+    pub active: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandBackupRow {
+    pub space_id: String,
+    pub agent_assignment_id: String,
+    pub status: String,
+    pub created_at: String,
+    pub command: CommandV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EconomicHistoryBackupRow {
+    pub sequence: String,
+    pub change_type: String,
+    pub change_created_at: String,
+    pub compensates_event_id: Nullable<String>,
+    pub ack: AckV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerAckBackupRow {
+    pub space_id: String,
+    pub agent_assignment_id: String,
+    pub consumer_id: String,
+    pub last_sequence: String,
+    pub acknowledged_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceBackupRow {
+    pub space_id: String,
+    pub next_sequence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceBackupCorpus {
+    pub space: SpaceBackupRow,
+    pub assignments: Vec<AssignmentBackupRow>,
+    pub grants: Vec<GrantBackupRow>,
+    pub commands: Vec<CommandBackupRow>,
+    pub history: Vec<EconomicHistoryBackupRow>,
+    pub consumer_acks: Vec<ConsumerAckBackupRow>,
+    pub sequence: SequenceBackupRow,
+}
+
+/// Owner/maintenance persistence boundary for one-space export and
+/// transactional restore. Restore implementations must reject every non-empty
+/// destination; no overwrite or cross-space merge mode exists.
+#[allow(async_fn_in_trait)]
+pub trait BackupPersistencePort: Send + Sync {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    async fn export_space(&self, space_id: Uuid) -> Result<SpaceBackupCorpus, Self::Error>;
+    async fn restore_space(&self, corpus: &SpaceBackupCorpus) -> Result<(), Self::Error>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

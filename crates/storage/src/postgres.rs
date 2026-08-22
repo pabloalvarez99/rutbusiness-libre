@@ -78,7 +78,7 @@ impl PostgresAdapter {
 /// process; the runtime adapter accepts only the least-privilege login URL.
 #[derive(Debug, Clone)]
 pub struct PostgresAdmin {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl PostgresAdmin {

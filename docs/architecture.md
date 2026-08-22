@@ -31,13 +31,21 @@ Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en l
 
 `contracts/` es el único dueño wire v2. Su JSON Schema 2020-12 y OpenAPI 3.1, tipos/validadores TypeScript y crate Rust comparten `contracts/fixtures/canonicalization.v2.json`. Ese corpus fija aceptación/rechazo, Unicode NFC, UUID canónico, límites numéricos, cambio de un solo campo, bytes canónicos y SHA-256.
 
-`rutbusiness.command.v2` usa objetos cerrados e IDs explícitos. CLP, secuencias y presupuestos cruzan el wire como strings decimales canónicos; espacio, asignación, grant/version, capacidad, snapshot de presupuesto y toda la economía forman el material del digest. No acepta identidad de confirmer: un adapter futuro deberá derivarla de autorización de servidor. ACK/evento/recibo repiten el binding completo. Errores llevan código estable y retryability fija; páginas, conciliación y manifest de exportación son formas estrictas de fundación.
+`rutbusiness.command.v2` usa objetos cerrados e IDs explícitos. CLP, secuencias y presupuestos cruzan el wire como strings decimales canónicos; espacio, asignación, grant/version, capacidad, snapshot de presupuesto y toda la economía forman el material del digest. No acepta identidad de confirmer: un adapter futuro deberá derivarla de autorización de servidor. ACK/evento/recibo repiten el binding completo. Errores llevan código estable y retryability fija; páginas, conciliación y el bundle/manifest de exportación son formas estrictas.
 
 `crates/application` posee el único `EconomicPersistencePort` v2 y `crates/storage` aporta dos adapters. Ambos verifican `CommandV2` y convierten sus hechos al mismo `decide_financial` puro; no hay validación económica por motor. SQLite es el corpus local durable de la fundación. PostgreSQL solo se construye de forma explícita y separa URL de dueño de URL runtime. Cada transacción runtime hace `SET LOCAL ROLE rutbusiness_app` y fija contexto autenticado de espacio/asignación; todas sus tablas usan `ENABLE` + `FORCE ROW LEVEL SECURITY`, y la role no posee tablas ni puede hacer bypass.
 
 Comando, incremento de presupuesto, evento, recibo, ACK durable y fila de feed se confirman juntos. La secuencia se bloquea e incrementa por espacio; el cursor usa esa secuencia, no tiempo ni UUID. Replays concurrentes se serializan por scope+clave y devuelven el ACK original si el digest coincide; otro digest falla. Eventos, recibos, ACKs y feed rechazan update/delete. `compensates_event_id` reserva la relación append-only, pero ningún wire command público de corrección/reversa se inventa en este slice. ACKs de consumidor apuntan por FK a una fila existente y solo avanzan.
 
-No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. La operación de esta fundación está en `docs/postgresql.md`.
+No se registran rutas `/api/v2`. No hay autenticación, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. El export/restore implementado opera solo sobre este storage SQL v2 opt-in; no importa IndexedDB ni el snapshot JSON v1. Operación en `docs/backup-restore.md` y `docs/postgresql.md`.
+
+## Export/restore local del corpus SQL v2
+
+`BackupPersistencePort`, propiedad de aplicación, proyecta SQLite y el handle administrativo PostgreSQL al mismo corpus allowlisted por espacio. Incluye asignaciones, historial completo de grants/presupuestos, comandos e idempotencia, eventos/recibos/ACK/feed, ACKs de consumidores y siguiente secuencia. El export rechaza metadata opaca no vacía para no serializar secretos por accidente.
+
+`rutbusiness.backup-bundle.v2` usa siete archivos NDJSON canónicos y un manifest cerrado con scope, versiones, límites de secuencia, conteos, orden, tamaños y SHA-256 por archivo; `root_digest` cubre todo salvo sí mismo. Restore valida contrato, corpus y scope completos antes de tocar un destino, exige todas las tablas vacías y luego inserta todo en una transacción. No existe overwrite, merge cross-space ni reinterpretación de idempotencia. El drill común compara digest lógico SQLite/PostgreSQL y continúa secuencia/ACK después del restore.
+
+Es una herramienta local bajo credenciales del operador. No aporta réplica, agenda, upload, cifrado, firma, retención ni garantías de disaster recovery o archivo legal.
 
 ## Capas actuales
 
@@ -47,8 +55,8 @@ No se registran rutas `/api/v2`. No hay autenticación, exportador, sync multi-d
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
 - **API Rust:** adapter Axum `/api/v1`, loopback, mutex de proceso y port de snapshot JSON durable configurable con `RUTBUSINESS_DATA_FILE`.
-- **Persistencia v2 opt-in:** port en `crates/application`; adapters SQLite y PostgreSQL/RLS más migraciones en `crates/storage`. No está conectado a rutas HTTP.
-- **Cloud (no implementado):** autenticación, exposición de servicio, réplica, cifrado, backups y restore siguen fuera de este slice.
+- **Persistencia v2 opt-in:** ports económico y backup en `crates/application`; adapters SQLite y PostgreSQL/RLS, migraciones y CLI local en `crates/storage`. No está conectado a rutas HTTP ni a IndexedDB/v1.
+- **Cloud (no implementado):** autenticación, exposición de servicio, réplica, cifrado, custodia/agenda de backups y disaster recovery siguen fuera de este slice.
 
 ## Contratos e invariantes ejecutables v1
 

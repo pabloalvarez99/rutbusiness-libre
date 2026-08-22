@@ -1,7 +1,7 @@
 use rutbusiness_contracts::{
     AuthorizationBindingV2, BudgetSnapshotV2, CANONICALIZATION_V2, COMMAND_V2, CapabilityV2,
     CommandV2, ConfirmationV2, EXPORT_MANIFEST_V2, ExportManifestV2, FinancialOperationV2,
-    IntentKindV2, MaterialBindingV2, Nullable, PaymentMethodV2,
+    IntentKindV2, MaterialBindingV2, Nullable, PERSISTENCE_SCHEMA_V1, PaymentMethodV2,
 };
 use rutbusiness_storage::{
     AuthenticatedContext, DecisionMetadata, PersistenceError, PersistencePort, ScopeSeed,
@@ -81,6 +81,29 @@ pub fn command(
     number: u64,
     description: &str,
 ) -> CommandV2 {
+    command_with(
+        seed,
+        executed_commands,
+        number,
+        description,
+        "4500",
+        IntentKindV2::Sale,
+        None,
+        Some(PaymentMethodV2::Efectivo),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn command_with(
+    seed: &ScopeSeed,
+    executed_commands: u64,
+    number: u64,
+    description: &str,
+    amount_clp: &str,
+    kind: IntentKindV2,
+    person: Option<&str>,
+    payment_method: Option<PaymentMethodV2>,
+) -> CommandV2 {
     let mut command = CommandV2 {
         protocol_version: COMMAND_V2.to_owned(),
         canonicalization: CANONICALIZATION_V2.to_owned(),
@@ -102,11 +125,11 @@ pub fn command(
             operation: FinancialOperationV2 {
                 operation_type: "record_financial".to_owned(),
                 proposal_id: uuid(300 + number).to_string(),
-                kind: IntentKindV2::Sale,
+                kind,
                 description: description.to_owned(),
-                amount_clp: "4500".to_owned(),
-                person: Nullable(None),
-                payment_method: Nullable(Some(PaymentMethodV2::Efectivo)),
+                amount_clp: amount_clp.to_owned(),
+                person: Nullable(person.map(str::to_owned)),
+                payment_method: Nullable(payment_method),
             },
         },
         confirmation: ConfirmationV2 {
@@ -215,10 +238,17 @@ where
 
     let export = ExportManifestV2 {
         protocol_version: EXPORT_MANIFEST_V2.to_owned(),
+        canonicalization: CANONICALIZATION_V2.to_owned(),
         export_id: uuid(800).to_string(),
         account_id: fixture.seed_a.account_id.to_string(),
+        space_id: fixture.seed_a.space_id.to_string(),
         created_at: RECORDED_AT.to_owned(),
-        schema_version: "2".to_owned(),
+        contract_version: COMMAND_V2.to_owned(),
+        schema_version: PERSISTENCE_SCHEMA_V1.to_owned(),
+        sequence_start: "0".to_owned(),
+        sequence_end: "0".to_owned(),
+        next_sequence: "1".to_owned(),
+        total_records: "0".to_owned(),
         files: vec![],
         root_digest: format!("sha256:{}", "a".repeat(64)),
     };

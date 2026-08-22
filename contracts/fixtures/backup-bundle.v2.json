@@ -1,0 +1,33 @@
+{
+  "protocol_version": "rutbusiness.backup-bundle.v2",
+  "manifest": {
+    "protocol_version": "rutbusiness.export-manifest.v2",
+    "canonicalization": "rutbusiness.canonical-json.v1",
+    "export_id": "0195f000-0000-7000-8000-000000009001",
+    "account_id": "0195f000-0000-7000-8000-000000009002",
+    "space_id": "0195f000-0000-7000-8000-000000009003",
+    "created_at": "2026-08-22T20:00:00.000Z",
+    "contract_version": "rutbusiness.command.v2",
+    "schema_version": "rutbusiness.persistence.v1",
+    "sequence_start": "0",
+    "sequence_end": "0",
+    "next_sequence": "1",
+    "total_records": "0",
+    "files": [
+      {
+        "path": "data/history.ndjson",
+        "media_type": "application/x-ndjson",
+        "bytes": "0",
+        "records": "0",
+        "sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "root_digest": "sha256:ccf8a11033480b49e8e8ce6e891eb976f4406d74ce8cc52888ce0207df502ef7"
+  },
+  "files": [
+    {
+      "path": "data/history.ndjson",
+      "content": ""
+    }
+  ]
+}

@@ -5,6 +5,8 @@ export const CHANGE_PAGE_V2 = "rutbusiness.changes.page.v2" as const;
 export const RECONCILIATION_REQUEST_V2 = "rutbusiness.reconciliation.request.v2" as const;
 export const RECONCILIATION_V2 = "rutbusiness.reconciliation.v2" as const;
 export const EXPORT_MANIFEST_V2 = "rutbusiness.export-manifest.v2" as const;
+export const BACKUP_BUNDLE_V2 = "rutbusiness.backup-bundle.v2" as const;
+export const PERSISTENCE_SCHEMA_V1 = "rutbusiness.persistence.v1" as const;
 export const CANONICALIZATION_V2 = "rutbusiness.canonical-json.v1" as const;
 export const MAX_SAFE_CLP_V2 = "9007199254740991" as const;
 export const MAX_U64_V2 = "18446744073709551615" as const;
@@ -165,17 +167,31 @@ export type ChangePageV2 = {
 
 export type ExportManifestV2 = {
   protocol_version: typeof EXPORT_MANIFEST_V2;
+  canonicalization: typeof CANONICALIZATION_V2;
   export_id: string;
   account_id: string;
+  space_id: string;
   created_at: string;
-  schema_version: "2";
+  contract_version: typeof COMMAND_V2;
+  schema_version: typeof PERSISTENCE_SCHEMA_V1;
+  sequence_start: U64Decimal;
+  sequence_end: U64Decimal;
+  next_sequence: U64Decimal;
+  total_records: U64Decimal;
   files: Array<{
     path: string;
     media_type: string;
     bytes: U64Decimal;
+    records: U64Decimal;
     sha256: Sha256Digest;
   }>;
   root_digest: Sha256Digest;
+};
+
+export type BackupBundleV2 = {
+  protocol_version: typeof BACKUP_BUNDLE_V2;
+  manifest: ExportManifestV2;
+  files: Array<{ path: string; content: string }>;
 };
 
 type Json = null | boolean | string | Json[] | { [key: string]: Json };
@@ -537,24 +553,73 @@ export function parseChangePageV2(value: unknown): ChangePageV2 {
 
 export function parseExportManifestV2(value: unknown): ExportManifestV2 {
   const item = record(value, "export-manifest.v2");
-  exactKeys(item, ["protocol_version", "export_id", "account_id", "created_at", "schema_version", "files", "root_digest"], "export-manifest.v2");
+  exactKeys(item, ["protocol_version", "canonicalization", "export_id", "account_id", "space_id", "created_at", "contract_version", "schema_version", "sequence_start", "sequence_end", "next_sequence", "total_records", "files", "root_digest"], "export-manifest.v2");
   if (!Array.isArray(item.files)) throw new Error("export-manifest.v2.files: expected array");
   let previous = "";
+  let counted = 0n;
   const files = item.files.map((candidate, index) => {
     const file = record(candidate, `export-manifest.v2.files[${index}]`);
-    exactKeys(file, ["path", "media_type", "bytes", "sha256"], `export-manifest.v2.files[${index}]`);
-    if (typeof file.path !== "string" || !/^[a-z0-9][a-z0-9._/-]*$/u.test(file.path) || file.path.startsWith("/") || file.path.split("/").includes("..") || file.path <= previous) throw new Error("export-manifest.v2.files: paths must be safe, unique, and sorted");
+    exactKeys(file, ["path", "media_type", "bytes", "records", "sha256"], `export-manifest.v2.files[${index}]`);
+    if (typeof file.path !== "string" || !/^[a-z0-9][a-z0-9._/-]*$/u.test(file.path) || file.path.startsWith("/") || file.path.split("/").some((part) => part.length === 0 || part === "." || part === "..") || file.path <= previous) throw new Error("export-manifest.v2.files: paths must be safe, unique, and sorted");
     if (typeof file.media_type !== "string" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/u.test(file.media_type)) throw new Error("export-manifest.v2.files: invalid media type");
     previous = file.path;
-    return { path: file.path, media_type: file.media_type, bytes: u64(file.bytes, `export-manifest.v2.files[${index}].bytes`), sha256: digest(file.sha256, `export-manifest.v2.files[${index}].sha256`) };
+    const records = u64(file.records, `export-manifest.v2.files[${index}].records`);
+    counted += BigInt(records);
+    return { path: file.path, media_type: file.media_type, bytes: u64(file.bytes, `export-manifest.v2.files[${index}].bytes`), records, sha256: digest(file.sha256, `export-manifest.v2.files[${index}].sha256`) };
   });
+  const sequenceStart = u64(item.sequence_start, "export-manifest.v2.sequence_start");
+  const sequenceEnd = u64(item.sequence_end, "export-manifest.v2.sequence_end");
+  const nextSequence = u64(item.next_sequence, "export-manifest.v2.next_sequence", true);
+  if ((sequenceStart === "0") !== (sequenceEnd === "0") || BigInt(sequenceStart) > BigInt(sequenceEnd) || BigInt(sequenceEnd) + 1n !== BigInt(nextSequence)) throw new Error("export-manifest.v2: invalid sequence boundaries");
+  const totalRecords = u64(item.total_records, "export-manifest.v2.total_records");
+  if (counted !== BigInt(totalRecords)) throw new Error("export-manifest.v2.total_records: does not equal file record counts");
   return {
     protocol_version: literal(item.protocol_version, EXPORT_MANIFEST_V2, "export-manifest.v2.protocol_version"),
+    canonicalization: literal(item.canonicalization, CANONICALIZATION_V2, "export-manifest.v2.canonicalization"),
     export_id: uuid(item.export_id, "export-manifest.v2.export_id"),
     account_id: uuid(item.account_id, "export-manifest.v2.account_id"),
+    space_id: uuid(item.space_id, "export-manifest.v2.space_id"),
     created_at: timestamp(item.created_at, "export-manifest.v2.created_at"),
-    schema_version: literal(item.schema_version, "2", "export-manifest.v2.schema_version"),
+    contract_version: literal(item.contract_version, COMMAND_V2, "export-manifest.v2.contract_version"),
+    schema_version: literal(item.schema_version, PERSISTENCE_SCHEMA_V1, "export-manifest.v2.schema_version"),
+    sequence_start: sequenceStart,
+    sequence_end: sequenceEnd,
+    next_sequence: nextSequence,
+    total_records: totalRecords,
     files,
     root_digest: digest(item.root_digest, "export-manifest.v2.root_digest"),
   };
+}
+
+export function parseBackupBundleV2(value: unknown): BackupBundleV2 {
+  const item = record(value, "backup-bundle.v2");
+  exactKeys(item, ["protocol_version", "manifest", "files"], "backup-bundle.v2");
+  if (!Array.isArray(item.files)) throw new Error("backup-bundle.v2.files: expected array");
+  const manifest = parseExportManifestV2(item.manifest);
+  const files = item.files.map((candidate, index) => {
+    const file = record(candidate, `backup-bundle.v2.files[${index}]`);
+    exactKeys(file, ["path", "content"], `backup-bundle.v2.files[${index}]`);
+    if (typeof file.path !== "string" || typeof file.content !== "string") throw new Error("backup-bundle.v2.files: invalid entry");
+    const inventory = manifest.files[index];
+    if (!inventory || inventory.path !== file.path) throw new Error("backup-bundle.v2.files: file inventory order or path mismatch");
+    if ((file.content.length > 0 && !file.content.endsWith("\n")) || file.content.includes("\r") || file.content.split("\n").slice(0, -1).some((line) => line.length === 0)) throw new Error("backup-bundle.v2.files: files must be canonical LF-delimited records");
+    return { path: file.path, content: file.content };
+  });
+  if (files.length !== manifest.files.length) throw new Error("backup-bundle.v2.files: file inventory length mismatch");
+  return { protocol_version: literal(item.protocol_version, BACKUP_BUNDLE_V2, "backup-bundle.v2.protocol_version"), manifest, files };
+}
+
+export async function verifyBackupBundleV2(value: unknown): Promise<BackupBundleV2> {
+  const bundle = parseBackupBundleV2(value);
+  for (let index = 0; index < bundle.files.length; index += 1) {
+    const file = bundle.files[index];
+    const inventory = bundle.manifest.files[index];
+    const bytes = new TextEncoder().encode(file.content).byteLength.toString();
+    const records = file.content.length === 0 ? "0" : file.content.slice(0, -1).split("\n").length.toString();
+    if (bytes !== inventory.bytes || records !== inventory.records || await sha256V2(file.content) !== inventory.sha256) throw new Error("backup-bundle.v2.files: file length, record count, or digest mismatch");
+  }
+  const material = structuredClone(bundle) as unknown as { manifest: Record<string, unknown> };
+  delete material.manifest.root_digest;
+  if (await sha256V2(canonicalJsonV2(material as unknown as Json)) !== bundle.manifest.root_digest) throw new Error("backup-bundle.v2.root_digest: digest mismatch");
+  return bundle;
 }

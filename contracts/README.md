@@ -6,7 +6,8 @@ Este directorio es el **único dueño** del contrato wire v2. La API actual no r
 - `openapi.v2.json`: superficie futura marcada explícitamente como no implementada.
 - `src/types.ts`: tipos y validadores TypeScript estrictos.
 - `rust`: tipos Rust `serde(deny_unknown_fields)` y validación semántica.
-- `fixtures/canonicalization.v2.json`: corpus golden que ambos runtimes deben aceptar/rechazar y digerir igual.
+- `fixtures/canonicalization.v2.json`: corpus golden de comandos que ambos runtimes aceptan/rechazan y digieren igual.
+- `fixtures/backup-bundle.v2.json`: envelope golden con digest raíz idéntico en Rust/TypeScript.
 - `../fixtures/contracts/v1-api-golden.json`: caracterización black-box separada del adaptador v1 congelado.
 
 ## Reglas v2 fijadas
@@ -18,7 +19,7 @@ Este directorio es el **único dueño** del contrato wire v2. La API actual no r
 5. Reusar una clave con digest distinto es `idempotency_conflict`; un retry solo es idéntico si el digest es idéntico. ACK, evento y recibo repiten el digest y el binding completo.
 6. `rutbusiness.canonical-json.v1` admite en material solo objetos, listas, booleanos, null y strings NFC válidos. Los esquemas wire no usan números JSON. Los miembros de objetos se ordenan por nombre ASCII, no hay espacios y se usa el escape JSON mínimo producido por `JSON.stringify`/`serde_json`; el SHA-256 se calcula sobre esos bytes UTF-8 y se representa `sha256:<hex-minúscula>`.
 7. La identidad de confirmer y el tiempo de registro en ACK son valores de servidor. El core puro recibe ambos como entradas; no consulta reloj, UUID, red ni almacenamiento.
-8. Páginas de cambios son crecientes, conciliación es de solo lectura y el manifest solo inventaría archivos y digests. Ninguna forma constituye por sí sola réplica, restore, autenticación o exportación implementada.
+8. Páginas de cambios son crecientes y conciliación es de solo lectura. `rutbusiness.backup-bundle.v2` + manifest fijan scope/versiones/secuencias/conteos/orden/tamaños y SHA-256; la implementación local SQL está en `crates/storage` y `docs/backup-restore.md`. El contrato no constituye réplica, autenticación, custodia cloud ni disaster recovery.
 
 Retryability estable: solo `persistence_unavailable`, `temporarily_unavailable` e `internal_error` llevan `retryable: true`; todos los demás códigos definidos llevan `false`.
 

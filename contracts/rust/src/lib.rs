@@ -18,6 +18,8 @@ pub const CHANGE_PAGE_V2: &str = "rutbusiness.changes.page.v2";
 pub const RECONCILIATION_REQUEST_V2: &str = "rutbusiness.reconciliation.request.v2";
 pub const RECONCILIATION_V2: &str = "rutbusiness.reconciliation.v2";
 pub const EXPORT_MANIFEST_V2: &str = "rutbusiness.export-manifest.v2";
+pub const BACKUP_BUNDLE_V2: &str = "rutbusiness.backup-bundle.v2";
+pub const PERSISTENCE_SCHEMA_V1: &str = "rutbusiness.persistence.v1";
 pub const CANONICALIZATION_V2: &str = "rutbusiness.canonical-json.v1";
 pub const MAX_SAFE_CLP_V2: u64 = 9_007_199_254_740_991;
 
@@ -624,6 +626,7 @@ pub struct ExportFileV2 {
     pub path: String,
     pub media_type: String,
     pub bytes: String,
+    pub records: String,
     pub sha256: String,
 }
 
@@ -631,23 +634,55 @@ pub struct ExportFileV2 {
 #[serde(deny_unknown_fields)]
 pub struct ExportManifestV2 {
     pub protocol_version: String,
+    pub canonicalization: String,
     pub export_id: String,
     pub account_id: String,
+    pub space_id: String,
     pub created_at: String,
+    pub contract_version: String,
     pub schema_version: String,
+    pub sequence_start: String,
+    pub sequence_end: String,
+    pub next_sequence: String,
+    pub total_records: String,
     pub files: Vec<ExportFileV2>,
     pub root_digest: String,
 }
 
 impl ExportManifestV2 {
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.protocol_version != EXPORT_MANIFEST_V2 || self.schema_version != "2" {
+        if self.protocol_version != EXPORT_MANIFEST_V2
+            || self.canonicalization != CANONICALIZATION_V2
+            || self.contract_version != COMMAND_V2
+            || self.schema_version != PERSISTENCE_SCHEMA_V1
+        {
             return Err(invalid("export-manifest.v2", "unsupported protocol"));
         }
         validate_uuid(&self.export_id, "export-manifest.v2.export_id")?;
         validate_uuid(&self.account_id, "export-manifest.v2.account_id")?;
+        validate_uuid(&self.space_id, "export-manifest.v2.space_id")?;
         validate_timestamp(&self.created_at, "export-manifest.v2.created_at")?;
         validate_digest(&self.root_digest, "export-manifest.v2.root_digest")?;
+        let start = parse_u64(
+            &self.sequence_start,
+            "export-manifest.v2.sequence_start",
+            false,
+        )?;
+        let end = parse_u64(&self.sequence_end, "export-manifest.v2.sequence_end", false)?;
+        let next = parse_u64(
+            &self.next_sequence,
+            "export-manifest.v2.next_sequence",
+            true,
+        )?;
+        if (start == 0) != (end == 0) || start > end || end.checked_add(1) != Some(next) {
+            return Err(invalid("export-manifest.v2", "invalid sequence boundaries"));
+        }
+        let total = parse_u64(
+            &self.total_records,
+            "export-manifest.v2.total_records",
+            false,
+        )?;
+        let mut counted = 0_u64;
         let mut previous = "";
         for file in &self.files {
             if !safe_path(&file.path) || file.path.as_str() <= previous {
@@ -660,8 +695,97 @@ impl ExportManifestV2 {
                 return Err(invalid("export-manifest.v2.files", "invalid media type"));
             }
             parse_u64(&file.bytes, "export-manifest.v2.files.bytes", false)?;
+            counted = counted
+                .checked_add(parse_u64(
+                    &file.records,
+                    "export-manifest.v2.files.records",
+                    false,
+                )?)
+                .ok_or_else(|| invalid("export-manifest.v2.files", "record count overflow"))?;
             validate_digest(&file.sha256, "export-manifest.v2.files.sha256")?;
             previous = &file.path;
+        }
+        if counted != total {
+            return Err(invalid(
+                "export-manifest.v2.total_records",
+                "does not equal file record counts",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupFileV2 {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupBundleV2 {
+    pub protocol_version: String,
+    pub manifest: ExportManifestV2,
+    pub files: Vec<BackupFileV2>,
+}
+
+impl BackupBundleV2 {
+    pub fn computed_root_digest(&self) -> Result<String, ContractError> {
+        let mut material = serde_json::to_value(self)
+            .map_err(|error| invalid("backup-bundle.v2", &error.to_string()))?;
+        material
+            .as_object_mut()
+            .and_then(|bundle| bundle.get_mut("manifest"))
+            .and_then(Value::as_object_mut)
+            .expect("bundle manifest serializes as an object")
+            .remove("root_digest");
+        let canonical = canonical_json_v2(&material)?;
+        Ok(format!("sha256:{:x}", Sha256::digest(canonical.as_bytes())))
+    }
+
+    pub fn validate(&self) -> Result<(), ContractError> {
+        if self.protocol_version != BACKUP_BUNDLE_V2 {
+            return Err(invalid("backup-bundle.v2", "unsupported protocol"));
+        }
+        self.manifest.validate()?;
+        if self.files.len() != self.manifest.files.len() {
+            return Err(invalid(
+                "backup-bundle.v2.files",
+                "file inventory length mismatch",
+            ));
+        }
+        for (file, inventory) in self.files.iter().zip(&self.manifest.files) {
+            if file.path != inventory.path || !safe_path(&file.path) {
+                return Err(invalid(
+                    "backup-bundle.v2.files",
+                    "file inventory order or path mismatch",
+                ));
+            }
+            if (!file.content.is_empty() && !file.content.ends_with('\n'))
+                || file.content.contains('\r')
+                || file.content.lines().any(str::is_empty)
+            {
+                return Err(invalid(
+                    "backup-bundle.v2.files",
+                    "files must be canonical LF-delimited records",
+                ));
+            }
+            let bytes = file.content.len() as u64;
+            let records = file.content.lines().count() as u64;
+            let digest = format!("sha256:{:x}", Sha256::digest(file.content.as_bytes()));
+            if inventory.bytes != bytes.to_string()
+                || inventory.records != records.to_string()
+                || inventory.sha256 != digest
+            {
+                return Err(invalid(
+                    "backup-bundle.v2.files",
+                    "file length, record count, or digest mismatch",
+                ));
+            }
+        }
+        if self.computed_root_digest()? != self.manifest.root_digest {
+            return Err(invalid("backup-bundle.v2.root_digest", "digest mismatch"));
         }
         Ok(())
     }
@@ -822,7 +946,9 @@ fn safe_path(value: &str) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-/".contains(&byte)
         })
-        && !value.split('/').any(|part| part.is_empty() || part == "..")
+        && !value
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
         && value
             .bytes()
             .next()
@@ -923,6 +1049,19 @@ mod tests {
             original.verify().unwrap();
             changed.verify().unwrap();
         }
+    }
+
+    #[test]
+    fn backup_bundle_digest_covers_the_strict_ordered_inventory() {
+        let mut bundle: BackupBundleV2 =
+            serde_json::from_str(include_str!("../../fixtures/backup-bundle.v2.json")).unwrap();
+        bundle.validate().unwrap();
+        assert_eq!(
+            bundle.computed_root_digest().unwrap(),
+            "sha256:ccf8a11033480b49e8e8ce6e891eb976f4406d74ce8cc52888ce0207df502ef7"
+        );
+        bundle.files[0].content = "{}\n".to_owned();
+        assert!(bundle.validate().is_err());
     }
 
     #[test]

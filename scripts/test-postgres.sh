@@ -14,5 +14,9 @@ trap cleanup EXIT INT TERM
 export RUTBUSINESS_POSTGRES_ADMIN_URL="postgres://postgres:rutbusiness_admin_test_only@127.0.0.1:${port}/rutbusiness"
 export RUTBUSINESS_POSTGRES_URL="postgres://rutbusiness_runtime:rutbusiness_test_only@127.0.0.1:${port}/rutbusiness"
 
-CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" \
+jobs="${CARGO_BUILD_JOBS:-8}"
+CARGO_BUILD_JOBS="$jobs" \
   cargo test -p rutbusiness-storage --features postgres-tests --test postgres_conformance -- --nocapture
+CARGO_BUILD_JOBS="$jobs" \
+  cargo test -p rutbusiness-storage --features postgres-tests --test backup_restore \
+    postgres_and_sqlite_share_one_restore_corpus_and_digest -- --nocapture

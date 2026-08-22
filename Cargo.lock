@@ -1062,6 +1062,7 @@ version = "0.1.0"
 dependencies = [
  "rutbusiness-contracts",
  "rutbusiness-kernel",
+ "serde",
  "thiserror",
  "uuid",
 ]
@@ -1097,9 +1098,11 @@ dependencies = [
  "rutbusiness-kernel",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
+ "unicode-normalization",
  "uuid",
 ]
 

@@ -13,6 +13,7 @@ Datos económicos, identidades, archivos del cuaderno, memoria de agentes, grant
 - **Divergencia:** cliente y API rechazan estructura inválida, secuencia no creciente y duplicados; luego comparan por espacio y reportan faltantes/desconocidos consistentes. La conciliación tiene timeout, es de solo lectura y no hace last-write-wins, merge silencioso, edición ni borrado de ledger.
 - **Falla de persistencia API:** el engine vivo solo se reemplaza después de archivo temporal + `fsync` + rename + `fsync` del directorio. Sin commit durable no hay ACK.
 - **Fundación SQL opt-in:** el port v2 acopla comando, contador de presupuesto, evento append-only, recibo, ACK y feed en una transacción. PostgreSQL usa una role runtime sin privilegios heredados; cada transacción hace `SET LOCAL ROLE` y contexto autenticado. `FORCE RLS` en todas las tablas impide cruces de espacio/agente aun sin `WHERE`, y triggers rechazan mutación/borrado económico. El corpus compartido cubre replay, orden, scope, ACK y reinicio en SQLite/PostgreSQL; probes PostgreSQL cruzan lecturas y escrituras raw.
+- **Bundle/restore SQL local:** paths y objetos son cerrados, todos los archivos tienen tamaño/conteo/SHA-256 y el root digest cubre manifest+contenido salvo sí mismo. Se valida corpus, versión, secuencias y espacio antes del destino; restore exige esquema vacío y es transaccional. El corpus solo allowlista datos de dominio y rechaza metadata opaca no vacía para no exportar secretos. Escritura `0600`, temporal+`fsync`+publicación sin reemplazo y cleanup reducen bundles parciales o overwrite accidental.
 - **Agente sobreactuando:** proposal visible y confirmación humana siguen obligatorios. El kernel deriva la capacidad requerida, exige el grant compuesto y comprueba máximo CLP por registro y contador total antes de tocar el ledger.
 - **Concurrencia local y revocación fuera de orden:** enqueues stale de dos pestañas se serializan mediante read-modify-write y reciben un ordinal monotónico durable, independiente de reloj/UUID. Un lease cercado deja un solo dueño por perfil, permite takeover y registra pedidos pendientes. Controles y movimientos comparten el FIFO; el drenaje se detiene en la primera falla para que ningún comando adelante una revocación.
 - **Rechazo ambiguo o repetido:** permisos ausentes y presupuestos excedidos producen recibos durablemente auditables. Están ligados a comando, espacio y asignación; retries devuelven el mismo rechazo y no consumen presupuesto.
@@ -20,7 +21,7 @@ Datos económicos, identidades, archivos del cuaderno, memoria de agentes, grant
 
 ## Riesgos abiertos y límites honestos
 
-- El snapshot es una sola copia local. Borrado, corrupción, rollback del volumen o dos procesos escribiendo el mismo archivo no están tolerados ni se llaman backup.
+- El snapshot JSON v1 sigue siendo una sola copia local fuera del bundle SQL v2. Borrado, corrupción, rollback del volumen o dos procesos escribiendo ese archivo no están tolerados ni se llaman backup. Un `.rbbundle` también es una copia local sin cifrar: no aporta por sí solo retención, réplica ni recuperación ante pérdida simultánea.
 - La API local no autentica personas/dispositivos y usa CORS permisivo. Las asignaciones demo ya tienen políticas mutables y durables, pero cualquiera con acceso al loopback podría cambiarlas. Exponer la API a una red rompería el modelo de confianza. El adapter PostgreSQL no está conectado a esa API ni hace segura su exposición.
 - `localStorage` solo se usa como envelope coherente cuando el navegador no ofrece IndexedDB; tiene garantías de cuota/durabilidad inferiores. Un error de escritura se presenta como error y no como guardado.
 - La reconciliación detecta pero deliberadamente no repara divergencia financiera. Reparación/importación requiere una decisión humana y un comando append-only futuro.
@@ -30,4 +31,4 @@ Datos económicos, identidades, archivos del cuaderno, memoria de agentes, grant
 
 ## Gates antes de piloto
 
-Autenticación y autorización reales, RLS, cifrado, CSP de despliegue, rotación de sesiones, exportación completa, backup y restore ensayados, borrado de claves, auditoría sin PII y revisión de Ley 21.719/SII con asesor competente.
+Autenticación y autorización reales, CSP de despliegue, rotación de sesiones, cifrado/custodia, réplica y recuperación operativa del producto completo (incluidos IndexedDB y v1), borrado de claves, auditoría sin PII y revisión de Ley 21.719/SII con asesor competente. RLS y el restore drill SQL v2 son evidencia parcial, no sustituyen esos gates.

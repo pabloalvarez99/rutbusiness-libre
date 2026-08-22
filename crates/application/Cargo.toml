@@ -8,5 +8,6 @@ rust-version.workspace = true
 [dependencies]
 rutbusiness-contracts = { path = "../../contracts/rust" }
 rutbusiness-kernel = { path = "../kernel" }
+serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

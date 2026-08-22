@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct SqliteAdapter {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
 impl SqliteAdapter {

@@ -19,9 +19,10 @@ Fases 1, 2 y 3 ejecutables, más contratos y persistencia opt-in de fase 4 (sin 
 - API Axum versionada con estado JSON local, reemplazo atómico y `fsync` antes de responder cada ACK o rechazo durable;
 - comportamiento `/api/v1` congelado por fixtures HTTP black-box, core de decisión puro y orquestación durable tras un port de aplicación;
 - contratos wire v2 cerrados en `contracts/`: JSON Schema/OpenAPI, tipos estrictos Rust/TypeScript y corpus golden común para canonicalización y SHA-256. No existen rutas `/api/v2` activas en este slice;
-- un port económico v2 con adapters conformes SQLite/PostgreSQL, migraciones append-only, ACK/feed atómicos y PostgreSQL con roles mínimos más `FORCE RLS` por espacio y asignación. Es una biblioteca opt-in: la PWA y `/api/v1` continúan usando el comportamiento local anterior.
+- un port económico v2 con adapters conformes SQLite/PostgreSQL, migraciones append-only, ACK/feed atómicos y PostgreSQL con roles mínimos más `FORCE RLS` por espacio y asignación. Es una biblioteca opt-in: la PWA y `/api/v1` continúan usando el comportamiento local anterior;
+- export local determinista del corpus SQL v2 y restore transaccional ensayado a SQLite/PostgreSQL vacíos, con CLI sin overwrite y bundle digest-bound. No incluye custodia, upload, agenda, réplica ni cifrado.
 
-La confirmación remota de este slice significa que la API local persistió el evento en su archivo; no significa backup cloud. No hay réplica, restore ensayado, autenticación ni almacenamiento multiusuario. El proceso puede reiniciarse conservando idempotencia si vuelve a usar el mismo `RUTBUSINESS_DATA_FILE`; perder o corromper ese único archivo queda fuera de esta fase y se muestra como error, nunca como datos respaldados.
+La confirmación remota de `/api/v1` significa que la API local persistió el evento en su archivo; no significa backup cloud. Su `RUTBUSINESS_DATA_FILE` y el IndexedDB de la PWA **no** entran en el bundle SQL v2. El proceso v1 puede reiniciarse conservando idempotencia si vuelve a usar el mismo archivo; perder o corromper esa única copia queda fuera de esta fase. La fundación SQL tiene export/restore local probado, no backup continuo, disaster recovery ni archivo legal/tributario.
 
 ## Ejecutar el loop completo
 
@@ -50,12 +51,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 # Gate separado, destructivo solo sobre su contenedor efímero:
+# incluye RLS y drill PostgreSQL → PostgreSQL/SQLite.
 ./scripts/test-postgres.sh
 ```
 
-`npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo. El crate de storage ejecuta siempre el corpus SQLite; `./scripts/test-postgres.sh` ejecuta ese mismo corpus y las pruebas negativas de roles/`FORCE RLS` en PostgreSQL 17 efímero. No se considera verificado PostgreSQL si se omite ese comando.
+`npm test` cubre fixtures CLP compartidos con Rust, el corpus golden v2 de aceptación/rechazo/digest, formas rechazadas, intención ambigua, medio de pago, recarga de IndexedDB, enqueues simultáneos con barrera, ordinal FIFO con UUID invertidos en IndexedDB/fallback, ACK/error duplicado, pedido durante drenaje, fencing/takeover, timeout de conciliación, resultados mixtos, aislamiento por espacio/asignación y memoria namespaced. También construye Nitro/Vercel y verifica SSR, enrutamiento y assets críticos de la PWA. Rust repite el corpus v2 y cubre el fixture HTTP v1, decisiones puras con IDs/secuencia/tiempo/autorización/persistencia suministrados, grants/revocación, presupuestos, recibos estables, retry duplicado, aislamiento, reconciliación estructural de solo lectura y reinicio con el mismo archivo. El crate de storage ejecuta siempre corpus y restore drill SQLite; `./scripts/test-postgres.sh` repite con PostgreSQL 17 efímero, compara el corpus lógico entre motores y ejecuta las pruebas negativas de roles/`FORCE RLS`. No se considera verificado PostgreSQL si se omite ese comando.
 
-Activación, roles, migración, límites, prueba y rollback de la fundación opt-in: [`docs/postgresql.md`](docs/postgresql.md).
+- Operación, formato, comandos, compatibilidad y rollback de export/restore: [`docs/backup-restore.md`](docs/backup-restore.md).
+- Activación, roles, migración, límites, prueba y rollback PostgreSQL: [`docs/postgresql.md`](docs/postgresql.md).
 
 ## Desplegar la web en Vercel
 
@@ -74,7 +77,7 @@ curl -I https://URL-DEL-PREVIEW/sw.js
 vercel deploy --prod          # después de verificar el preview
 ```
 
-`NEXT_PUBLIC_SYNC_API_URL` se incorpora al bundle al construir y debe ser el origen HTTPS absoluto, sin ruta final, de un servicio que implemente `POST /api/v1/commands`, `POST /api/v1/agent-controls` y `POST /api/v1/spaces/{space_id}/reconciliation`, permita CORS desde el dominio web y conserve su `RUTBUSINESS_DATA_FILE`. La API actual escucha en loopback, así que alojarla por separado exige un host persistente con TLS/reverse proxy hacia ese proceso. Aun con políticas durables mantiene un único archivo y ninguna autenticación, réplica ni restauración: no es un backup cloud ni un límite de seguridad apto para producción.
+`NEXT_PUBLIC_SYNC_API_URL` se incorpora al bundle web al construir y debe ser el origen HTTPS absoluto, sin ruta final, de un servicio que implemente `POST /api/v1/commands`, `POST /api/v1/agent-controls` y `POST /api/v1/spaces/{space_id}/reconciliation`, permita CORS desde el dominio web y conserve su `RUTBUSINESS_DATA_FILE`. La API actual escucha en loopback, así que alojarla por separado exige un host persistente con TLS/reverse proxy hacia ese proceso. Aun con políticas durables mantiene un único archivo sin autenticación ni réplica; el CLI SQL v2 no restaura ese archivo. No es un backup cloud ni un límite de seguridad apto para producción.
 
 Si no existe ese servicio, no configures la variable. La PWA sigue funcionando local-first y muestra explícitamente que los registros quedan solo en el dispositivo, en vez de intentar silenciosamente el localhost de quien la visita. `.vercel`, `.env*`, tokens e identificadores de cuenta permanecen fuera de Git.
 

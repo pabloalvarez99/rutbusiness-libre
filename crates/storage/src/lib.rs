@@ -4,12 +4,20 @@
 //! Both database adapters implement [`PersistencePort`] and call the same strict
 //! contract verification plus the same pure kernel decision mapping.
 
+mod backup;
 mod postgres;
 mod sqlite;
 
+pub use backup::{
+    ExportMetadata, ValidatedBackup, decode_bundle, encode_bundle, export_bundle,
+    logical_corpus_digest, read_bundle, restore_bundle, write_bundle_atomic,
+};
 pub use postgres::{PostgresAdapter, PostgresAdmin};
 pub use rutbusiness_application::{
-    AuthenticatedContext, ConsumerAck, DecisionMetadata, EconomicPersistencePort as PersistencePort,
+    AssignmentBackupRow, AuthenticatedContext, BackupPersistencePort, CommandBackupRow,
+    ConsumerAck, ConsumerAckBackupRow, DecisionMetadata, EconomicHistoryBackupRow,
+    EconomicPersistencePort as PersistencePort, GrantBackupRow, SequenceBackupRow,
+    SpaceBackupCorpus, SpaceBackupRow,
 };
 pub use sqlite::SqliteAdapter;
 
@@ -64,6 +72,14 @@ pub enum PersistenceError {
     Database(#[from] sqlx::Error),
     #[error("stored JSON violates the v2 contract: {0}")]
     CorruptStoredContract(String),
+    #[error("backup bundle rejected: {0}")]
+    Backup(String),
+    #[error("restore destination must be fresh and empty")]
+    DestinationNotEmpty,
+    #[error("opaque metadata is non-empty; refusing to risk exporting secrets")]
+    UnsafeMetadata,
+    #[error("operator file operation failed: {0}")]
+    Io(#[from] std::io::Error),
     #[error("domain kernel rejected the command: {0}")]
     Domain(String),
 }

@@ -36,9 +36,15 @@ El dueño da de alta `spaces`, `agent_assignments`, `grants` y `space_sequences`
 
 Tablas económicas, recibos, ACKs y feed se escriben en una transacción. La secuencia se asigna por espacio mediante una fila bloqueada; el feed pagina por `(space_id, agent_assignment_id, sequence)`. Un replay se serializa por scope+clave, compara el digest canónico y devuelve el JSON ACK original. Los ACK de consumidor tienen FK al feed y no pueden retroceder. Eventos, recibos, ACKs de comando y feed rechazan `UPDATE`/`DELETE`; una corrección o reversa deberá llegar como un nuevo contrato/comando y un evento compensatorio que apunte a `compensates_event_id`, nunca como una reescritura. Este slice no inventa todavía ese comando público.
 
+## Export/restore local
+
+El handle administrativo implementa el mismo `BackupPersistencePort` que SQLite para proyectar un espacio completo al corpus lógico único. Requiere una role de mantenimiento capaz de operar bajo `FORCE RLS`; no se entrega esa URL al runtime ni al navegador. El login `rutbusiness_runtime` no gana privilegios. Comandos, formato, destino vacío, compatibilidad y rollback: [`backup-restore.md`](backup-restore.md).
+
+Esto es export local y restore drill, no réplica, backup continuo ni custodia. No cubre el archivo `/api/v1` ni IndexedDB.
+
 ## Verificar PostgreSQL/RLS
 
-El gate no se omite silenciosamente ni apunta a una base compartida. Levanta PostgreSQL 17 en `127.0.0.1:55432`, crea roles efímeros, ejecuta el mismo corpus usado por SQLite y destruye contenedor/volumen al terminar:
+El gate no se omite silenciosamente ni apunta a una base compartida. Levanta PostgreSQL 17 en `127.0.0.1:55432`, crea roles efímeros, ejecuta el mismo corpus y drill usados por SQLite, restaura PostgreSQL→PostgreSQL/SQLite y destruye contenedor/volumen al terminar:
 
 ```bash
 ./scripts/test-postgres.sh
@@ -72,4 +78,4 @@ Los `PRIMARY KEY`/`UNIQUE` cubren secuencia por espacio, IDs y FKs. No se desact
 
 Como ningún endpoint usa este adapter, el rollback seguro de activación es dejar de construir `PostgresAdapter` y volver a desplegar el consumidor anterior; la PWA y `/api/v1` no cambian. No borrar tablas ni bajar migraciones durante un incidente. Conservar la base, revocar el login runtime si corresponde y diagnosticar desde una copia. Un rollback de esquema es una operación destructiva que requiere export/backup verificado y aprobación del dueño de datos; no hay script automático de `DROP`.
 
-Esta fundación no aporta autenticación UX, passkeys, KMS, backup, restore, réplica, exportador ni exposición de red. Tampoco convierte un ACK en backup cloud.
+Esta fundación no aporta autenticación UX, passkeys, KMS/cifrado, réplica, custodia/agenda, exposición de red ni disaster recovery. El export/restore local SQL no convierte un ACK ni un bundle aislado en backup cloud.

@@ -3,24 +3,28 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   ACK_V2,
+  BACKUP_BUNDLE_V2,
   CANONICALIZATION_V2,
   CHANGE_PAGE_V2,
   COMMAND_V2,
   ERROR_V2,
   ERROR_RETRYABILITY,
   EXPORT_MANIFEST_V2,
+  PERSISTENCE_SCHEMA_V1,
   RECONCILIATION_REQUEST_V2,
   RECONCILIATION_V2,
   canonicalJsonV2,
   commandDigestMaterial,
   computeCommandDigestV2,
   parseAckV2,
+  parseBackupBundleV2,
   parseChangePageV2,
   parseCommandV2,
   parseErrorV2,
   parseExportManifestV2,
   parseReconciliationRequestV2,
   parseReconciliationV2,
+  verifyBackupBundleV2,
   verifyCommandV2,
 } from "../contracts/src/types.ts";
 import type { AckV2, CommandV2 } from "../contracts/src/types.ts";
@@ -148,7 +152,7 @@ test("typed errors have stable code retryability and reject unknown fields", () 
   }), /unknown fields/);
 });
 
-test("change, reconciliation, and export foundations are closed and sequence-bound", () => {
+test("change, reconciliation, and export foundations are closed and sequence-bound", async () => {
   const ack = ackFor(validCommand);
   const changePage = {
     protocol_version: CHANGE_PAGE_V2,
@@ -182,22 +186,35 @@ test("change, reconciliation, and export foundations are closed and sequence-bou
 
   const manifest = {
     protocol_version: EXPORT_MANIFEST_V2,
+    canonicalization: CANONICALIZATION_V2,
     export_id: uuid(9001),
     account_id: uuid(9002),
+    space_id: validCommand.binding.space_id,
     created_at: "2026-02-03T14:05:08.009Z",
-    schema_version: "2",
-    files: [{ path: "ledger/events.ndjson", media_type: "application/x-ndjson", bytes: "0", sha256: `sha256:${"0".repeat(64)}` }],
+    contract_version: COMMAND_V2,
+    schema_version: PERSISTENCE_SCHEMA_V1,
+    sequence_start: "0",
+    sequence_end: "0",
+    next_sequence: "1",
+    total_records: "0",
+    files: [{ path: "ledger/events.ndjson", media_type: "application/x-ndjson", bytes: "0", records: "0", sha256: `sha256:${"0".repeat(64)}` }],
     root_digest: `sha256:${"1".repeat(64)}`,
   };
   assert.equal(parseExportManifestV2(manifest).files[0].path, "ledger/events.ndjson");
   assert.throws(() => parseExportManifestV2({ ...manifest, files: [...manifest.files, { ...manifest.files[0] }] }), /sorted/);
+  const bundle = { protocol_version: BACKUP_BUNDLE_V2, manifest, files: [{ path: "ledger/events.ndjson", content: "" }] };
+  assert.equal(parseBackupBundleV2(bundle).files.length, 1);
+  await assert.rejects(verifyBackupBundleV2(bundle), /digest mismatch/);
+  const goldenBundle = JSON.parse(readFileSync(new URL("../contracts/fixtures/backup-bundle.v2.json", import.meta.url), "utf8")) as unknown;
+  assert.deepEqual(await verifyBackupBundleV2(goldenBundle), goldenBundle);
+  assert.throws(() => parseBackupBundleV2({ ...(goldenBundle as object), required_future_field: true }), /unknown fields/);
 });
 
 test("JSON Schema and OpenAPI documents are machine-readable and explicitly foundation-only", () => {
   const schema = JSON.parse(readFileSync(new URL("../contracts/schema/contracts.v2.schema.json", import.meta.url), "utf8")) as { $schema: string; $defs: Record<string, unknown> };
   const openapi = JSON.parse(readFileSync(new URL("../contracts/openapi.v2.json", import.meta.url), "utf8")) as { openapi: string; info: Record<string, unknown> };
   assert.equal(schema.$schema, "https://json-schema.org/draft/2020-12/schema");
-  for (const name of ["CommandV2", "AckV2", "ErrorV2", "ChangePageV2", "ReconciliationV2", "ExportManifestV2"]) assert.ok(schema.$defs[name]);
+  for (const name of ["CommandV2", "AckV2", "ErrorV2", "ChangePageV2", "ReconciliationV2", "ExportManifestV2", "BackupBundleV2"]) assert.ok(schema.$defs[name]);
   assert.equal(openapi.openapi, "3.1.0");
   assert.equal(openapi.info["x-contract-foundation-only"], true);
 });
