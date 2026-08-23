@@ -75,6 +75,7 @@ npm run conformance:full
 - Guion/checklist de evaluación sintética sin telemetría ni datos personales: [`docs/synthetic-evaluation.md`](docs/synthetic-evaluation.md).
 - Fuente, fórmulas, filtros, columnas CSV, digest, paginación acotada y fixtures sintéticos de escala: [`docs/local-reports.md`](docs/local-reports.md).
 - Activación, roles, migración, límites, prueba y rollback PostgreSQL: [`docs/postgresql.md`](docs/postgresql.md).
+- Modelo local, contrato de sugerencia, límites y frontera con el kernel: [`docs/agent-suggest.md`](docs/agent-suggest.md).
 
 ## Desplegar la web en Vercel
 

@@ -46,6 +46,25 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
 });
 
+test("offers a locally hosted suggestion the person still has to confirm", async () => {
+  const html = await (await render()).text();
+  assert.match(html, /Sugerir/);
+  assert.match(html, /Sugerir una ficha con el modelo local de este equipo/);
+
+  const [suggest, workbench] = await Promise.all([
+    readFile(new URL("../app/agent-suggest.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
+  ]);
+  // The suggestion path only ever asks for a draft; nothing here reaches the command endpoint.
+  assert.match(suggest, /\/api\/v1\/agent-suggest/);
+  assert.doesNotMatch(suggest, /api\/v1\/commands/);
+  assert.doesNotMatch(suggest, /enqueueLocalChange|idempotency_key|confirmed_by/);
+  // Accepting a suggestion re-enters the existing reviewed-command path.
+  assert.match(workbench, /suggestionToDraft\(outcome\.suggestion, text\), returnFocus\)/);
+  // The synthetic demo stays offline, so the control is closed there.
+  assert.match(workbench, /suggestState\.phase === "loading" \|\| demoMode/);
+});
+
 test("ships a scoped PWA and no disposable starter", async () => {
   const [manifest, serviceWorker, packageJson, workbench] = await Promise.all([
     readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"),

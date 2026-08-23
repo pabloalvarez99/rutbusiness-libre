@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   acknowledgeAgentControl,
   acknowledgeDeniedOutboxItem,
@@ -16,6 +16,13 @@ import {
   resetSyntheticDemo,
 } from "./local-store";
 import { agentScopeKey } from "./agent-scope";
+import {
+  initialSuggestionState,
+  requestAgentSuggestion,
+  suggestionReducer,
+  suggestionToDraft,
+  suggestionWarnings,
+} from "./agent-suggest";
 import {
   createLocalBackup,
   isLocalRecoveryTargetEmpty,
@@ -192,6 +199,7 @@ export function Workbench() {
   const [demoResetConfirmed, setDemoResetConfirmed] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
   const [composer, setComposer] = useState("");
+  const [suggestState, dispatchSuggest] = useReducer(suggestionReducer, initialSuggestionState);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftContext, setDraftContext] = useState<DraftContext | null>(null);
   const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
@@ -1023,13 +1031,15 @@ export function Workbench() {
     if (!draft) return;
     setDraft({ ...draft, ...patch });
     setDraftErrors((current) => ({ ...current, [field]: undefined }));
+    dispatchSuggest({ type: "edited" });
   }
 
-  function finishProposal(message: string) {
+  function finishProposal(message: string, outcome: "accepted" | "rejected" = "rejected") {
     pendingProposalFocus.current = proposalReturnFocus.current ?? composerRef.current;
     setDraft(null);
     setDraftContext(null);
     setDraftErrors({});
+    dispatchSuggest({ type: outcome });
     setNotice(message);
   }
 
@@ -1044,6 +1054,54 @@ export function Workbench() {
     setMessages((current) => ({
       ...current,
       [messageScope]: [...(current[messageScope] ?? []), { id: id(), from: "person", body: text }],
+    }));
+    setComposer("");
+  }
+
+  async function askSuggestion(returnFocus: HTMLElement) {
+    const text = composer.trim();
+    if (!text || draft || suggestState.phase === "loading") return;
+    if (demoMode) {
+      setNotice("La demostración ficticia no usa la red ni el modelo local.");
+      return;
+    }
+    if (!agent) {
+      setNotice("Este espacio no tiene una asignación disponible.");
+      return;
+    }
+    const scope = { spaceId, assignmentId: agent.id, messageScope };
+    dispatchSuggest({ type: "requested", message: text });
+    setNotice("Le estoy pidiendo una lectura al modelo local de este equipo…");
+    const outcome = await requestAgentSuggestion({
+      baseUrl: API_BASE,
+      spaceId: scope.spaceId,
+      assignmentId: scope.assignmentId,
+      userMessage: text,
+    });
+    if (scope.spaceId !== spaceId || scope.assignmentId !== agent.id) return;
+    if (!outcome.ok) {
+      dispatchSuggest({ type: "failed", error: outcome.error });
+      setNotice(outcome.error);
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+      return;
+    }
+    dispatchSuggest({ type: "suggested", suggestion: outcome.suggestion });
+    if (!propose(suggestionToDraft(outcome.suggestion, text), returnFocus)) {
+      dispatchSuggest({ type: "rejected" });
+      return;
+    }
+    setMessages((current) => ({
+      ...current,
+      [scope.messageScope]: [
+        ...(current[scope.messageScope] ?? []),
+        { id: id(), from: "person", body: text },
+        {
+          id: id(),
+          from: "agent",
+          authorName: agent.name,
+          body: `${outcome.suggestion.explanation} Revisa la ficha: nada se guarda hasta que tú confirmes.`,
+        },
+      ],
     }));
     setComposer("");
   }
@@ -1164,6 +1222,7 @@ export function Workbench() {
             : online
               ? "Guardado localmente · carga en cola para subir al servidor."
               : "Guardado localmente · carga en cola hasta que vuelva internet.",
+        "accepted",
       );
       if (online && !demoGeneration) void synchronize();
     } catch {
@@ -1499,6 +1558,21 @@ export function Workbench() {
           {draft && (
             <form className="proposal" aria-labelledby="proposal-title" aria-describedby="proposal-boundary" aria-busy={saving} onSubmit={(event) => void confirm(event)} noValidate>
               <div className="proposal-head"><span>REVISIÓN FINAL</span><span className="risk">Requiere tu confirmación</span></div>
+              {suggestState.phase === "review" && suggestState.suggestion && (
+                <section className="suggestion-note" aria-labelledby="suggestion-note-title">
+                  <p className="eyebrow" id="suggestion-note-title">
+                    Sugerencia del modelo local «{suggestState.suggestion.model}» · confianza {Math.round(suggestState.suggestion.confidence * 100)}%
+                    {suggestState.edited ? " · editada por ti" : ""}
+                  </p>
+                  <p>{suggestState.suggestion.explanation}</p>
+                  {suggestionWarnings(suggestState.suggestion).length > 0 && (
+                    <ul className="suggestion-warnings">
+                      {suggestionWarnings(suggestState.suggestion).map((warning) => <li key={warning}>{warning}</li>)}
+                    </ul>
+                  )}
+                  <p className="suggestion-boundary">El modelo solo propone. Rust vuelve a comprobar permisos y límites cuando confirmas, igual que en cualquier otra ficha.</p>
+                </section>
+              )}
               <h2 ref={proposalTitleRef} id="proposal-title" tabIndex={-1}>Confirma el movimiento exacto</h2>
               <div className="proposal-grid">
                 <label htmlFor="proposal-kind">Tipo de movimiento</label>
@@ -1507,6 +1581,7 @@ export function Workbench() {
                     const kind = event.target.value === "" ? null : event.target.value as IntentKind;
                     setDraft({ ...draft, kind, kindIssue: undefined, paymentMethod: kind === "credit" ? null : draft.kind === "credit" ? null : draft.paymentMethod });
                     setDraftErrors((current) => ({ ...current, kind: undefined, paymentMethod: undefined }));
+                    dispatchSuggest({ type: "edited" });
                   }}>
                     <option value="">Elige el tipo</option>
                     {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <option key={kind} value={kind} disabled={demoMode && kind !== "sale"}>{labels[kind]}{demoMode && kind !== "sale" ? " · fuera de la demo" : ""}</option>)}
@@ -1563,8 +1638,18 @@ export function Workbench() {
           <form className="composer" onSubmit={send}>
             <label className="sr-only" htmlFor="message">Cuéntame qué pasó</label>
             <textarea ref={composerRef} id="message" rows={1} value={composer} disabled={Boolean(draft)} aria-describedby={draft ? "proposal-in-progress" : undefined} onChange={(event) => setComposer(event.target.value)} placeholder={draft ? "Termina la ficha abierta" : "Cuéntame qué pasó…"} />
+            <button
+              className="suggest-button"
+              type="button"
+              disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading" || demoMode}
+              aria-label={demoMode
+                ? "Sugerir ficha no disponible: la demostración ficticia no usa la red"
+                : "Sugerir una ficha con el modelo local de este equipo"}
+              onClick={(event) => void askSuggestion(event.currentTarget)}
+            >{suggestState.phase === "loading" ? "Leyendo…" : "Sugerir"}</button>
             <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim()} aria-label="Enviar y revisar">↑</button>
           </form>
+          {suggestState.phase === "error" && suggestState.error && <p className="suggestion-error" role="alert">{suggestState.error}</p>}
           {draft && <p className="sr-only" id="proposal-in-progress">Hay una ficha abierta. Guárdala o cancélala antes de escribir otro movimiento.</p>}
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{notice}</p>
           <div className="save-status"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" /><span className="status-copy">{notice}</span><span>{demoMode ? SYNTHETIC_DEMO_LABEL : "Tus espacios no mezclan datos"}</span></div>

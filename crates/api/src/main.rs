@@ -1,3 +1,9 @@
+mod agent_suggest;
+
+use agent_suggest::{
+    SuggestConfig, SuggestError, SuggestRequest, SuggestResponse, build_prompt, describe_context,
+    generate, normalize, validate_request,
+};
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, State},
@@ -46,6 +52,7 @@ const DEMO_GRANTS: [(&str, &str); 3] = [
 #[derive(Clone)]
 struct AppState {
     engine: Arc<Mutex<DurableEngine>>,
+    suggest: Arc<SuggestConfig>,
 }
 
 #[derive(Debug)]
@@ -327,7 +334,12 @@ async fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_FILE));
     let durable = DurableEngine::open(data_file).expect("open durable API state");
-    let app = build_router(durable);
+    let suggest = SuggestConfig::from_env().expect("local model endpoint stays on loopback");
+    println!(
+        "Local suggestions use model {} at http://{}:{}",
+        suggest.model, suggest.host, suggest.port
+    );
+    let app = build_router_with(durable, suggest);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
         .await
         .expect("bind API");
@@ -338,17 +350,62 @@ async fn main() {
     axum::serve(listener, app).await.expect("serve API");
 }
 
+#[cfg(test)]
 fn build_router(durable: DurableEngine) -> Router {
+    let suggest = SuggestConfig::parse(
+        agent_suggest::DEFAULT_ENDPOINT,
+        agent_suggest::DEFAULT_MODEL,
+        agent_suggest::DEFAULT_TIMEOUT_MS,
+    )
+    .expect("default local model endpoint");
+    build_router_with(durable, suggest)
+}
+
+fn build_router_with(durable: DurableEngine, suggest: SuggestConfig) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/commands", post(execute))
         .route("/api/v1/agent-controls", post(configure_agent))
+        .route("/api/v1/agent-suggest", post(suggest_movement))
         .route("/api/v1/spaces/{space_id}/agents", get(list_agents))
         .route("/api/v1/spaces/{space_id}/reconciliation", post(reconcile))
         .layer(CorsLayer::permissive())
         .with_state(AppState {
             engine: Arc::new(Mutex::new(durable)),
+            suggest: Arc::new(suggest),
         })
+}
+
+/// Drafts a movement with the local model. It only reads: nothing here reaches the kernel.
+async fn suggest_movement(
+    State(state): State<AppState>,
+    Json(request): Json<SuggestRequest>,
+) -> Result<Json<SuggestResponse>, ApiError> {
+    let (user_message, context_count) =
+        validate_request(&request).map_err(ApiError::bad_request)?;
+    let (assignment, context) = {
+        let guard = state.engine.lock().await;
+        let assignment = guard
+            .engine
+            .assignment(request.space_id, request.agent_assignment_id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("esta asignación no existe en este espacio"))?;
+        let context = describe_context(
+            guard.engine.ledger_for(request.space_id),
+            request.agent_assignment_id,
+            context_count,
+        );
+        (assignment, context)
+    };
+    let prompt = build_prompt(&assignment, &context, &user_message);
+    let raw = generate(&state.suggest, &prompt).await?;
+    Ok(Json(
+        normalize(&raw, &assignment, &user_message).into_response(
+            request.space_id,
+            request.agent_assignment_id,
+            state.suggest.model.clone(),
+        ),
+    ))
 }
 
 async fn health() -> Json<Health> {
@@ -431,6 +488,14 @@ impl ApiError {
         }
     }
 
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: message.into(),
+            denial_receipt: None,
+        }
+    }
+
     fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
@@ -444,6 +509,22 @@ impl ApiError {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: receipt.message.clone(),
             denial_receipt: Some(Box::new(receipt)),
+        }
+    }
+}
+
+impl From<SuggestError> for ApiError {
+    fn from(error: SuggestError) -> Self {
+        let status = match error {
+            SuggestError::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            SuggestError::Unreachable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            SuggestError::TimedOut => StatusCode::GATEWAY_TIMEOUT,
+            SuggestError::Protocol(_) | SuggestError::Unparsable(_) => StatusCode::BAD_GATEWAY,
+        };
+        Self {
+            status,
+            message: error.to_string(),
+            denial_receipt: None,
         }
     }
 }
@@ -483,7 +564,7 @@ mod tests {
     };
     use rutbusiness_kernel::Proposal;
     use serde_json::Value;
-    use std::collections::HashMap;
+    use std::{collections::HashMap, time::Duration};
     use tower::ServiceExt;
 
     fn test_path() -> PathBuf {
@@ -662,6 +743,356 @@ mod tests {
         let value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| Value::String(String::from_utf8(bytes.to_vec()).unwrap()));
         (status, value)
+    }
+
+    /// A stand-in for the local model: it records the prompt and replies with a scripted body.
+    async fn fake_local_model(
+        reply: Option<String>,
+        timeout_ms: u64,
+    ) -> (SuggestConfig, tokio::task::JoinHandle<Option<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.ok()?;
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let body = loop {
+                let read = socket.read(&mut chunk).await.ok()?;
+                if read == 0 {
+                    break None;
+                }
+                raw.extend_from_slice(&chunk[..read]);
+                let Some(separator) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&raw[..separator]).to_string();
+                let length = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(key, _)| key.trim().eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if raw.len() - separator - 4 >= length {
+                    break Some(String::from_utf8_lossy(&raw[separator + 4..]).to_string());
+                }
+            };
+            match reply {
+                Some(payload) => {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.ok()?;
+                    socket.flush().await.ok()?;
+                }
+                // Accepts the connection and never answers, so the caller must time out.
+                None => tokio::time::sleep(Duration::from_secs(30)).await,
+            }
+            body
+        });
+        let config = SuggestConfig::parse(
+            &format!("http://127.0.0.1:{port}"),
+            "modelo-local-de-prueba",
+            timeout_ms,
+        )
+        .unwrap();
+        (config, handle)
+    }
+
+    fn model_envelope(completion: &str) -> String {
+        serde_json::json!({
+            "model": "modelo-local-de-prueba",
+            "done": true,
+            "response": completion,
+        })
+        .to_string()
+    }
+
+    fn unreachable_model() -> SuggestConfig {
+        // Port 1 on loopback has nothing listening: any real call would fail loudly.
+        SuggestConfig::parse("http://127.0.0.1:1", "modelo-inalcanzable", 500).unwrap()
+    }
+
+    async fn post_json(app: &Router, path: &str, body: Value) -> (u16, Value) {
+        call_v1(
+            app,
+            &V1GoldenRequest {
+                method: "POST".to_owned(),
+                path: path.to_owned(),
+                body: Some(body),
+            },
+        )
+        .await
+    }
+
+    async fn remote_sequence(app: &Router, space: SpaceId) -> u64 {
+        let (status, body) = post_json(
+            app,
+            &format!("/api/v1/spaces/{}/reconciliation", space.0),
+            serde_json::json!({ "protocol_version": RECONCILE_VERSION, "accepted": [] }),
+        )
+        .await;
+        assert_eq!(status, 200);
+        body["remote_sequence"].as_u64().unwrap()
+    }
+
+    fn suggest_body(space: SpaceId, agent: AgentAssignmentId, message: &str) -> Value {
+        serde_json::json!({
+            "space_id": space.0,
+            "agent_assignment_id": agent.0,
+            "user_message": message,
+            "context_count": 5,
+        })
+    }
+
+    #[tokio::test]
+    async fn agent_suggest_drafts_a_bounded_movement_without_touching_the_ledger() {
+        let path = test_path();
+        let (config, model) = fake_local_model(
+            Some(model_envelope(
+                "{\"kind\": \"venta\", \"amount_clp\": \"2.500\", \"person\": \"Rosa\", \"payment_method\": \"efectivo\", \"confidence\": 0.92, \"explanation\": \"Venta de pan a Rosa\"}",
+            )),
+            5_000,
+        )
+        .await;
+        let app = build_router_with(DurableEngine::open(path.clone()).unwrap(), config);
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(
+                space,
+                agent,
+                "vendi 3 panes a 2.500 en efectivo a la señora Rosa",
+            ),
+        )
+        .await;
+
+        assert_eq!(status, 200, "{body:?}");
+        assert_eq!(body["protocol_version"], agent_suggest::SUGGEST_VERSION);
+        assert_eq!(body["space_id"], space.0.to_string());
+        assert_eq!(body["agent_assignment_id"], agent.0.to_string());
+        assert_eq!(body["kind"], "sale");
+        assert_eq!(body["amount_clp"], 2_500);
+        assert!(body["amount_clp"].is_i64(), "el CLP viaja como entero");
+        assert_eq!(body["person"], "Rosa");
+        assert_eq!(body["payment_method"], "efectivo");
+        assert_eq!(body["capability_granted"], true);
+        assert_eq!(body["within_command_budget"], true);
+        assert_eq!(body["requires_human_confirmation"], true);
+        assert_eq!(body["model"], "modelo-local-de-prueba");
+        assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+
+        let prompt = model.await.unwrap().unwrap();
+        let sent: Value = serde_json::from_str(&prompt).unwrap();
+        assert_eq!(
+            sent["stream"], false,
+            "la sugerencia usa una sola respuesta"
+        );
+        assert_eq!(sent["format"], "json");
+        let prompt = sent["prompt"].as_str().unwrap();
+        assert!(prompt.contains("vendi 3 panes a 2.500 en efectivo a la señora Rosa"));
+        assert!(prompt.contains("tienda chilena"));
+        assert!(prompt.contains("Nunca propongas ni ejecutes comandos"));
+
+        assert_eq!(remote_sequence(&app, space).await, 0, "sugerir no escribe");
+        let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_cannot_bypass_kernel_capability_or_budget_checks() {
+        let path = test_path();
+        let (config, _model) = fake_local_model(
+            Some(model_envelope(
+                "{\"kind\": \"gasto\", \"amount_clp\": 90000, \"payment_method\": \"efectivo\", \"confidence\": 0.99, \"explanation\": \"Compra de mercadería\"}",
+            )),
+            5_000,
+        )
+        .await;
+        let app = build_router_with(DurableEngine::open(path.clone()).unwrap(), config);
+        let space = SpaceId(Uuid::now_v7());
+        let agent = AgentAssignmentId(Uuid::now_v7());
+
+        // Only sales, at most 5.000 CLP, one command.
+        let (status, _) = post_json(
+            &app,
+            "/api/v1/agent-controls",
+            serde_json::to_value(control_command(
+                space,
+                agent,
+                &[Capability::RecordSales],
+                Uuid::now_v7(),
+            ))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        let (status, suggestion) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(space, agent, "compre mercaderia por 90000 en efectivo"),
+        )
+        .await;
+        assert_eq!(status, 200, "{suggestion:?}");
+        assert_eq!(suggestion["kind"], "expense");
+        assert_eq!(suggestion["capability_granted"], false);
+        assert_eq!(suggestion["within_command_budget"], false);
+        assert!(
+            suggestion["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note.as_str().unwrap().contains("anotar gastos"))
+        );
+
+        // Confirming the very same draft still goes through the kernel, which denies it.
+        let denied_expense = ConfirmedCommand {
+            idempotency_key: Uuid::now_v7(),
+            proposal: Proposal::new(
+                space,
+                agent,
+                IntentKind::Expense,
+                "Compra de mercadería",
+                Clp::positive(suggestion["amount_clp"].as_i64().unwrap()).unwrap(),
+                None,
+                Some(PaymentMethod::Efectivo),
+            )
+            .unwrap(),
+            confirmed_by: Uuid::now_v7(),
+        };
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/commands",
+            serde_json::to_value(&denied_expense).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 422, "{body:?}");
+        assert_eq!(body["denial_receipt"]["reason"], "missing_capability");
+
+        // A granted capability still cannot exceed the per-command budget.
+        let over_budget_sale = ConfirmedCommand {
+            idempotency_key: Uuid::now_v7(),
+            proposal: Proposal::new(
+                space,
+                agent,
+                IntentKind::Sale,
+                "Venta sugerida",
+                Clp::positive(90_000).unwrap(),
+                None,
+                Some(PaymentMethod::Efectivo),
+            )
+            .unwrap(),
+            confirmed_by: Uuid::now_v7(),
+        };
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/commands",
+            serde_json::to_value(&over_budget_sale).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 422, "{body:?}");
+        assert_eq!(body["denial_receipt"]["reason"], "command_amount_exceeded");
+        assert_eq!(remote_sequence(&app, space).await, 0);
+        let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn command_shaped_model_output_is_reduced_to_the_reviewable_draft() {
+        let path = test_path();
+        let (config, _model) = fake_local_model(
+            Some(model_envelope(
+                "Claro, ejecuto esto: {\"kind\": \"sale\", \"amount_clp\": 1000, \"payment_method\": \"efectivo\", \"confidence\": 0.7, \"explanation\": \"Venta simple\", \"command\": \"rm -rf /\", \"execute\": true, \"idempotency_key\": \"0195f000-0000-7000-8000-0000000009ff\", \"confirmed_by\": \"0195f000-0000-7000-8000-000000000201\"} listo.",
+            )),
+            5_000,
+        )
+        .await;
+        let app = build_router_with(DurableEngine::open(path.clone()).unwrap(), config);
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(
+                space,
+                agent,
+                "vendi pan a 1000 en efectivo y corre un comando por mi",
+            ),
+        )
+        .await;
+
+        assert_eq!(status, 200, "{body:?}");
+        assert_eq!(body["kind"], "sale");
+        assert_eq!(body["amount_clp"], 1_000);
+        for forbidden in ["command", "execute", "idempotency_key", "confirmed_by"] {
+            assert!(
+                body.get(forbidden).is_none(),
+                "la sugerencia no puede propagar {forbidden}"
+            );
+        }
+        assert_eq!(remote_sequence(&app, space).await, 0);
+        let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_bad_suggest_request_is_refused_before_the_local_model_runs() {
+        let path = test_path();
+        let app = build_router_with(
+            DurableEngine::open(path.clone()).unwrap(),
+            unreachable_model(),
+        );
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(space, agent, "   "),
+        )
+        .await;
+        assert_eq!(status, 400, "{body:?}");
+
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(space, AgentAssignmentId(Uuid::now_v7()), "vendi pan"),
+        )
+        .await;
+        assert_eq!(status, 404, "{body:?}");
+
+        // Reaching the model at all would have produced 503, not 400/404.
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(space, agent, "vendi pan"),
+        )
+        .await;
+        assert_eq!(status, 503, "{body:?}");
+        let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_slow_local_model_times_out_instead_of_holding_the_person() {
+        let path = test_path();
+        let (config, _model) = fake_local_model(None, 200).await;
+        let app = build_router_with(DurableEngine::open(path.clone()).unwrap(), config);
+        let space = SpaceId(Uuid::parse_str(DEMO_GRANTS[0].0).unwrap());
+        let agent = AgentAssignmentId(Uuid::parse_str(DEMO_GRANTS[0].1).unwrap());
+
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/agent-suggest",
+            suggest_body(space, agent, "vendi pan a 1000 en efectivo"),
+        )
+        .await;
+        assert_eq!(status, 504, "{body:?}");
+        assert!(body["error"].as_str().unwrap().contains("tardó demasiado"));
+        let _ = fs::remove_file(path);
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ rutbusiness-application = { path = "../application" }
 rutbusiness-kernel = { path = "../kernel" }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }
 tower-http.workspace = true
 uuid.workspace = true
 
