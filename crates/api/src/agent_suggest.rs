@@ -25,11 +25,149 @@ pub const DEFAULT_CONTEXT_COUNT: usize = 5;
 pub const MAX_CONTEXT_COUNT: usize = 10;
 pub const MAX_USER_MESSAGE_CHARS: usize = 1_000;
 
+pub const DEFAULT_CONTEXT_TOKENS: u32 = 2_048;
+/// Hard ceiling for `num_ctx`: the KV cache has to fit next to the model on a 4 GiB card.
+pub const MAX_CONTEXT_TOKENS: u32 = 4_096;
+pub const MIN_CONTEXT_TOKENS: u32 = 512;
+pub const MAX_LOCAL_THREADS: u32 = 64;
+/// Ollama reads -1 as "decide the GPU offload yourself"; 0 would pin the model to the CPU.
+pub const GPU_LAYERS_AUTO: i32 = -1;
+/// -1 keeps the model resident, so the first click of the day does not pay the load.
+pub const DEFAULT_KEEP_ALIVE_SECONDS: i64 = -1;
+/// Loading ~5 GB of weights is slower than answering, so warming gets its own floor.
+pub const WARM_TIMEOUT_MS: u64 = 180_000;
+const REACHABILITY_TIMEOUT_MS: u64 = 1_500;
+
 const MAX_EXPLANATION_CHARS: usize = 240;
 const MAX_PERSON_CHARS: usize = 80;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_PREDICT_TOKENS: u32 = 220;
-const MODEL_CONTEXT_TOKENS: u32 = 2_048;
+
+/// How much of this machine one suggestion may use. Every field lands in the Ollama
+/// request, so the model runs on all CPU threads with GPU offload instead of one core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalRuntime {
+    pub num_thread: u32,
+    pub num_gpu: i32,
+    pub num_ctx: u32,
+    pub keep_alive_seconds: i64,
+}
+
+impl Default for LocalRuntime {
+    fn default() -> Self {
+        Self {
+            num_thread: local_threads(),
+            num_gpu: GPU_LAYERS_AUTO,
+            num_ctx: DEFAULT_CONTEXT_TOKENS,
+            keep_alive_seconds: DEFAULT_KEEP_ALIVE_SECONDS,
+        }
+    }
+}
+
+impl LocalRuntime {
+    /// Reads the operator overrides. Every one of them is bounded: a typo cannot ask the
+    /// 4 GiB card for a context it will not hold, nor ask for zero threads.
+    pub fn from_env() -> Result<Self, SuggestError> {
+        let mut runtime = Self::default();
+        if let Some(value) = read_env("RUTBUSINESS_OLLAMA_NUM_THREAD") {
+            let threads = value.parse::<u32>().map_err(|_| {
+                SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_NUM_THREAD debe ser un entero de hilos".to_owned(),
+                )
+            })?;
+            if threads == 0 || threads > MAX_LOCAL_THREADS {
+                return Err(SuggestError::Config(format!(
+                    "RUTBUSINESS_OLLAMA_NUM_THREAD debe estar entre 1 y {MAX_LOCAL_THREADS}"
+                )));
+            }
+            runtime.num_thread = threads;
+        }
+        if let Some(value) = read_env("RUTBUSINESS_OLLAMA_NUM_GPU") {
+            let layers = value.parse::<i32>().map_err(|_| {
+                SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_NUM_GPU debe ser un entero de capas (-1 = automático)"
+                        .to_owned(),
+                )
+            })?;
+            if layers < GPU_LAYERS_AUTO {
+                return Err(SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_NUM_GPU no puede ser menor que -1".to_owned(),
+                ));
+            }
+            runtime.num_gpu = layers;
+        }
+        if let Some(value) = read_env("RUTBUSINESS_OLLAMA_NUM_CTX") {
+            let tokens = value.parse::<u32>().map_err(|_| {
+                SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_NUM_CTX debe ser un entero de tokens".to_owned(),
+                )
+            })?;
+            if !(MIN_CONTEXT_TOKENS..=MAX_CONTEXT_TOKENS).contains(&tokens) {
+                return Err(SuggestError::Config(format!(
+                    "RUTBUSINESS_OLLAMA_NUM_CTX debe estar entre {MIN_CONTEXT_TOKENS} y {MAX_CONTEXT_TOKENS}: una ventana mayor no cabe en esta tarjeta"
+                )));
+            }
+            runtime.num_ctx = tokens;
+        }
+        if let Some(value) = read_env("RUTBUSINESS_OLLAMA_KEEP_ALIVE_SECONDS") {
+            let seconds = value.parse::<i64>().map_err(|_| {
+                SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_KEEP_ALIVE_SECONDS debe ser un entero de segundos (-1 = siempre)"
+                        .to_owned(),
+                )
+            })?;
+            if seconds < -1 {
+                return Err(SuggestError::Config(
+                    "RUTBUSINESS_OLLAMA_KEEP_ALIVE_SECONDS no puede ser menor que -1".to_owned(),
+                ));
+            }
+            runtime.keep_alive_seconds = seconds;
+        }
+        Ok(runtime)
+    }
+
+    /// One line for the operator: what this machine will actually give the model.
+    pub fn describe(&self) -> String {
+        let gpu = if self.num_gpu == GPU_LAYERS_AUTO {
+            "GPU automática".to_owned()
+        } else {
+            format!("{} capas en GPU", self.num_gpu)
+        };
+        let keep_alive = if self.keep_alive_seconds < 0 {
+            "modelo residente".to_owned()
+        } else {
+            format!("modelo residente {} s", self.keep_alive_seconds)
+        };
+        format!(
+            "{} hilos, {gpu}, contexto {} tokens, {keep_alive}",
+            self.num_thread, self.num_ctx
+        )
+    }
+
+    fn options(&self, num_predict: u32) -> Value {
+        json!({
+            "temperature": 0,
+            "num_predict": num_predict,
+            "num_ctx": self.num_ctx,
+            "num_thread": self.num_thread,
+            "num_gpu": self.num_gpu,
+        })
+    }
+}
+
+fn read_env(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?;
+    let trimmed = value.trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Every hardware thread of this machine, since inference is what the operator is waiting for.
+fn local_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|count| count.get() as u32)
+        .unwrap_or(1)
+        .clamp(1, MAX_LOCAL_THREADS)
+}
 
 /// Where the local model lives and how long the suggestion path may wait for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +176,7 @@ pub struct SuggestConfig {
     pub port: u16,
     pub model: String,
     pub timeout: Duration,
+    pub runtime: LocalRuntime,
 }
 
 impl SuggestConfig {
@@ -55,7 +194,13 @@ impl SuggestConfig {
             })?,
             Err(_) => DEFAULT_TIMEOUT_MS,
         };
-        Self::parse(&endpoint, &model, timeout_ms)
+        Ok(Self::parse(&endpoint, &model, timeout_ms)?.with_runtime(LocalRuntime::from_env()?))
+    }
+
+    /// Replaces how much of this machine the model may use; the endpoint stays as parsed.
+    pub fn with_runtime(mut self, runtime: LocalRuntime) -> Self {
+        self.runtime = runtime;
+        self
     }
 
     /// Only a loopback endpoint is accepted, so this path can never reach a cloud model.
@@ -101,7 +246,13 @@ impl SuggestConfig {
             port,
             model: model.to_owned(),
             timeout: Duration::from_millis(timeout_ms),
+            runtime: LocalRuntime::default(),
         })
+    }
+
+    /// Loading the weights may outlast one suggestion, so warming waits longer.
+    fn warm_timeout(&self) -> Duration {
+        self.timeout.max(Duration::from_millis(WARM_TIMEOUT_MS))
     }
 
     fn authority(&self) -> String {
@@ -596,13 +747,54 @@ fn generate_body(config: &SuggestConfig, prompt: &str) -> String {
         "prompt": prompt,
         "stream": false,
         "format": "json",
-        "options": {
-            "temperature": 0,
-            "num_predict": MAX_PREDICT_TOKENS,
-            "num_ctx": MODEL_CONTEXT_TOKENS,
-        },
+        "keep_alive": config.runtime.keep_alive_seconds,
+        "options": config.runtime.options(MAX_PREDICT_TOKENS),
     })
     .to_string()
+}
+
+/// An empty prompt: Ollama loads the weights and answers nothing, which is the whole point.
+fn warm_body(config: &SuggestConfig) -> String {
+    json!({
+        "model": config.model,
+        "prompt": "",
+        "stream": false,
+        "keep_alive": config.runtime.keep_alive_seconds,
+        "options": config.runtime.options(0),
+    })
+    .to_string()
+}
+
+/// True when something is listening on the local endpoint. Cheap, so startup never hangs
+/// on a machine where Ollama is simply not running.
+pub async fn reachable(config: &SuggestConfig) -> bool {
+    matches!(
+        timeout(
+            Duration::from_millis(REACHABILITY_TIMEOUT_MS),
+            TcpStream::connect(config.authority()),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// Loads the model into memory once at startup so the first person to click does not pay
+/// the load. It never writes, never falls back to a cloud model, and a failure is only a
+/// message: suggestions still work later, they just start cold.
+pub async fn warm(config: &SuggestConfig) -> Result<(), SuggestError> {
+    let body = warm_body(config);
+    let raw = timeout(
+        config.warm_timeout(),
+        post_json(config, "/api/generate", &body),
+    )
+    .await
+    .map_err(|_| SuggestError::TimedOut)??;
+    let envelope: Value = serde_json::from_str(&raw)
+        .map_err(|error| SuggestError::Protocol(format!("cuerpo no es JSON: {error}")))?;
+    match envelope.get("error").and_then(Value::as_str) {
+        Some(error) => Err(SuggestError::Protocol(error.to_owned())),
+        None => Ok(()),
+    }
 }
 
 /// Asks the local model for one completion over plain HTTP/1.1 on loopback.
@@ -782,6 +974,90 @@ mod tests {
             payment_method: Some(PaymentMethod::Efectivo),
             command_key: Uuid::now_v7(),
         }
+    }
+
+    #[test]
+    fn one_suggestion_asks_for_the_whole_machine() {
+        let config = SuggestConfig::parse(DEFAULT_ENDPOINT, DEFAULT_MODEL, DEFAULT_TIMEOUT_MS)
+            .unwrap()
+            .with_runtime(LocalRuntime {
+                num_thread: 8,
+                ..LocalRuntime::default()
+            });
+        let body: Value = serde_json::from_str(&generate_body(&config, "vendi pan")).unwrap();
+
+        assert_eq!(body["options"]["num_thread"], 8, "usa todos los hilos");
+        assert_eq!(
+            body["options"]["num_gpu"], GPU_LAYERS_AUTO,
+            "nunca se fuerza CPU pura"
+        );
+        assert_ne!(body["options"]["num_gpu"], 0);
+        assert_eq!(
+            body["keep_alive"], DEFAULT_KEEP_ALIVE_SECONDS,
+            "el modelo queda cargado entre sugerencias"
+        );
+        assert_eq!(body["options"]["num_ctx"], DEFAULT_CONTEXT_TOKENS);
+        assert!(
+            body["options"]["num_ctx"].as_u64().unwrap() <= u64::from(MAX_CONTEXT_TOKENS),
+            "la ventana debe caber en 4 GiB de VRAM"
+        );
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["format"], "json");
+    }
+
+    #[test]
+    fn the_default_runtime_takes_every_thread_and_leaves_the_gpu_to_ollama() {
+        let runtime = LocalRuntime::default();
+        assert_eq!(runtime.num_thread, local_threads());
+        assert!(runtime.num_thread >= 1);
+        assert_eq!(runtime.num_gpu, GPU_LAYERS_AUTO);
+        assert_eq!(runtime.keep_alive_seconds, DEFAULT_KEEP_ALIVE_SECONDS);
+        assert!(runtime.num_ctx <= MAX_CONTEXT_TOKENS);
+    }
+
+    #[test]
+    fn warming_loads_the_model_without_asking_it_to_write_anything() {
+        let config =
+            SuggestConfig::parse(DEFAULT_ENDPOINT, DEFAULT_MODEL, DEFAULT_TIMEOUT_MS).unwrap();
+        let body: Value = serde_json::from_str(&warm_body(&config)).unwrap();
+
+        assert_eq!(body["model"], DEFAULT_MODEL);
+        assert_eq!(body["prompt"], "");
+        assert_eq!(body["options"]["num_predict"], 0, "cargar no es responder");
+        assert_eq!(body["keep_alive"], DEFAULT_KEEP_ALIVE_SECONDS);
+        assert_eq!(body["options"]["num_gpu"], GPU_LAYERS_AUTO);
+        assert_eq!(body["options"]["num_thread"], local_threads());
+        assert!(config.warm_timeout() >= Duration::from_millis(WARM_TIMEOUT_MS));
+    }
+
+    #[tokio::test]
+    async fn a_model_that_is_not_running_is_unreachable_instead_of_a_panic() {
+        // Port 1 on loopback has nothing listening.
+        let config = SuggestConfig::parse("http://127.0.0.1:1", DEFAULT_MODEL, 500).unwrap();
+        assert!(!reachable(&config).await);
+        let error = warm(&config).await.unwrap_err();
+        assert!(matches!(error, SuggestError::Unreachable(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("no se pudo hablar con el modelo local"),
+            "el operador lee español: {error}"
+        );
+    }
+
+    #[test]
+    fn the_runtime_line_names_what_this_machine_gives_the_model() {
+        let described = LocalRuntime {
+            num_thread: 8,
+            num_gpu: GPU_LAYERS_AUTO,
+            num_ctx: 2_048,
+            keep_alive_seconds: -1,
+        }
+        .describe();
+        assert!(described.contains("8 hilos"), "{described}");
+        assert!(described.contains("GPU autom"), "{described}");
+        assert!(described.contains("2048 tokens"), "{described}");
+        assert!(described.contains("residente"), "{described}");
     }
 
     #[test]

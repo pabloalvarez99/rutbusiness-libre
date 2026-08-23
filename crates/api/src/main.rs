@@ -336,9 +336,15 @@ async fn main() {
     let durable = DurableEngine::open(data_file).expect("open durable API state");
     let suggest = SuggestConfig::from_env().expect("local model endpoint stays on loopback");
     println!(
-        "Local suggestions use model {} at http://{}:{}",
-        suggest.model, suggest.host, suggest.port
+        "Local suggestions use model {} at http://{}:{} ({})",
+        suggest.model,
+        suggest.host,
+        suggest.port,
+        suggest.runtime.describe()
     );
+    // Warming runs beside the server: the API answers immediately either way, and a machine
+    // without Ollama only reads a line in Spanish instead of failing to start.
+    tokio::spawn(warm_local_model(suggest.clone()));
     let app = build_router_with(durable, suggest);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
         .await
@@ -348,6 +354,28 @@ async fn main() {
         listener.local_addr().expect("local address")
     );
     axum::serve(listener, app).await.expect("serve API");
+}
+
+/// Loads the local model once, if it is there. Nothing here is required for the API to serve:
+/// a missing Ollama, a missing GPU or a failed load only cost the first click its warm start.
+async fn warm_local_model(config: SuggestConfig) {
+    if !agent_suggest::reachable(&config).await {
+        println!(
+            "Ollama no responde en http://{}:{}: enciéndelo con «ollama serve». Hasta entonces las sugerencias avisan en español y la app sigue funcionando.",
+            config.host, config.port
+        );
+        return;
+    }
+    match agent_suggest::warm(&config).await {
+        Ok(()) => println!(
+            "Modelo local {} cargado y residente en este equipo: {}.",
+            config.model,
+            config.runtime.describe()
+        ),
+        Err(error) => println!(
+            "No se pudo precargar el modelo local; la primera sugerencia será más lenta: {error}"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -894,6 +922,22 @@ mod tests {
             "la sugerencia usa una sola respuesta"
         );
         assert_eq!(sent["format"], "json");
+        // The suggestion asks this machine for everything it has: all CPU threads, the GPU
+        // offload Ollama decides, a window the 4 GiB card holds, and a model that stays hot.
+        assert_eq!(
+            sent["options"]["num_thread"],
+            agent_suggest::LocalRuntime::default().num_thread
+        );
+        assert_eq!(sent["options"]["num_gpu"], agent_suggest::GPU_LAYERS_AUTO);
+        assert_ne!(sent["options"]["num_gpu"], 0, "nunca se fuerza CPU pura");
+        assert_eq!(
+            sent["keep_alive"],
+            agent_suggest::DEFAULT_KEEP_ALIVE_SECONDS
+        );
+        assert!(
+            sent["options"]["num_ctx"].as_u64().unwrap()
+                <= u64::from(agent_suggest::MAX_CONTEXT_TOKENS)
+        );
         let prompt = sent["prompt"].as_str().unwrap();
         assert!(prompt.contains("vendi 3 panes a 2.500 en efectivo a la señora Rosa"));
         assert!(prompt.contains("tienda chilena"));
@@ -1074,6 +1118,39 @@ mod tests {
         .await;
         assert_eq!(status, 503, "{body:?}");
         let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn startup_warms_the_local_model_when_it_is_there_and_says_so_when_it_is_not() {
+        let (config, model) = fake_local_model(
+            Some(serde_json::json!({ "model": "modelo-local-de-prueba", "done": true, "response": "" }).to_string()),
+            5_000,
+        )
+        .await;
+        // The stand-in serves one connection, so the probe is exercised on the absent model
+        // below; here the load request itself is what must carry the runtime intent.
+        agent_suggest::warm(&config)
+            .await
+            .expect("precargar el modelo local");
+
+        let sent: Value = serde_json::from_str(&model.await.unwrap().unwrap()).unwrap();
+        assert_eq!(sent["prompt"], "", "cargar el modelo no genera texto");
+        assert_eq!(sent["options"]["num_predict"], 0);
+        assert_eq!(
+            sent["keep_alive"],
+            agent_suggest::DEFAULT_KEEP_ALIVE_SECONDS,
+            "se precarga justamente para quedar residente"
+        );
+        assert_eq!(sent["options"]["num_gpu"], agent_suggest::GPU_LAYERS_AUTO);
+        assert_eq!(
+            sent["options"]["num_thread"],
+            agent_suggest::LocalRuntime::default().num_thread
+        );
+
+        // With nothing listening the startup path reports it and the API keeps serving.
+        let absent = unreachable_model();
+        assert!(!agent_suggest::reachable(&absent).await);
+        warm_local_model(absent).await;
     }
 
     #[tokio::test]
