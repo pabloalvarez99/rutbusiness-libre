@@ -63,6 +63,12 @@ Cada conexión nueva cierra en `versionchange`; la autoridad durable y el versio
 
 `public/sw.js` copia primero assets ya cacheados a `rutbusiness-shell-v3`, por lo que un update descargado puede terminar offline. No usa `skipWaiting` en install. El cliente solo ofrece activación manual después del journal comprometido y de quiescer operaciones; el worker relee ese journal antes de aceptar el único mensaje de activación. Reload también es manual. Una ficha, transacción o backup en curso bloquea ambas; no hay auto-update forzado. El aviso accesible no roba foco, refluye en móvil y hereda reduced-motion.
 
+## Informes locales del ledger aceptado
+
+`app/local-report.ts` posee la única proyección browser-local de informe y CSV. Recibe un espacio y asignaciones autorizadas, descarta otros scopes antes de validar o contar y convierte en fuente económica solo actividades `confirmed` con ACK/recibo v1 completo y materialmente ligado. Pendientes `queued/error` se verifican contra su comando+ordinal FIFO y se muestran fuera de totales/export. La secuencia aceptada ordena el detalle; ocurrencia usa la fecha local guardada con la ficha bajo la zona IANA visible. V1 no inventa `recorded_at`, confirmer ni compensación.
+
+La aritmética usa decimal canónico+`BigInt`: ingreso=`sale+payment`, salida=`expense`, neto=ingreso−salida y `credit` queda como fiado sin caja. Dos SHA-256 distinguen ledger visible e informe filtrado. CSV/manifest tienen allowlist, orden fijo, UTF-8/CRLF, escape RFC 4180 y neutralización de fórmulas. La clasificación sintética cruza UI, filas, nombre y manifest. Es una vista secundaria local, no dashboard, backup/restauración ni claim contable/tributario/SII/cloud/legal. Contrato y límites: [`local-reports.md`](local-reports.md).
+
 ## Respaldo local de la PWA
 
 `app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v2`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales. El reader conserva un adapter explícito para v1/schema local v2; fixtures golden de ambas versiones viven en `fixtures/pwa-backup/`.

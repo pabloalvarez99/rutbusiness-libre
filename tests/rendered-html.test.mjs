@@ -23,6 +23,8 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.match(html, /¿Qué quieres hacer\?/);
   assert.match(html, /Antes de guardar algo/);
   assert.match(html, /Controlar permisos/);
+  assert.match(html, /Informes/);
+  assert.match(html, /Informe local del ledger aceptado/);
   assert.match(html, /manifest\.webmanifest/);
   assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
 });

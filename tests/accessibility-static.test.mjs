@@ -24,7 +24,7 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /aria-expanded=\{menuOpen\}/);
   assert.match(workbench, /aria-controls="mobile-navigation"/);
   assert.match(workbench, /role=\{menuOpen \? "dialog" : "navigation"\}/);
-  assert.match(workbench, /inert=\{!migrationReady \|\| menuOpen \|\| studioOpen \|\| backupOpen \? true : undefined\}/);
+  assert.match(workbench, /inert=\{!migrationReady \|\| menuOpen \|\| studioOpen \|\| backupOpen \|\| reportOpen \? true : undefined\}/);
   assert.match(workbench, /aria-current=\{current \? "page"/);
   assert.match(workbench, /aria-current=\{current \? "true"/);
   assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
@@ -37,6 +37,15 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /evento compensatorio nuevo, nunca una mutación/);
   assert.match(workbench, /className="backup-dialog" role="dialog" aria-modal="true"/);
   assert.match(workbench, /No está cifrado/);
+  assert.match(workbench, />Informes<small>Informe local del ledger aceptado/);
+  assert.match(workbench, /className="report-dialog" role="dialog" aria-modal="true"/);
+  assert.match(workbench, /informe local.*datos registrados localmente/s);
+  assert.match(workbench, /No es un estado contable.*registro SII.*informe auditado.*analítica cloud.*archivo legal/s);
+  assert.match(workbench, /Ingresos = ventas \+ abonos/);
+  assert.match(workbench, /Movimiento neto = ingresos − salidas/);
+  assert.match(workbench, /Ver comprobante e historial inmutable/);
+  assert.match(workbench, /Pendientes locales, fuera de los totales/);
+  assert.match(workbench, /Descargar CSV y manifest/);
   assert.match(workbench, /Confirmo el restore en este perfil vacío/);
   assert.match(workbench, /sin mezclar historial/);
 
@@ -68,6 +77,9 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.backup-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
   assert.match(css, /\.backup-file input \{ width: 100%; min-height: 48px/);
   assert.match(css, /\.restore-confirm \{ min-height: 58px/);
+  assert.match(css, /\.report-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
+  assert.match(css, /\.report-filters input, \.report-filters select \{ min-width: 0; width: 100%; min-height: 48px/);
+  assert.match(css, /@media \(forced-colors: active\)/);
   assert.doesNotMatch(css, /html \{[^}]*min-width: 320px/s);
 });
 

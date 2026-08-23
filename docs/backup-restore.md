@@ -7,6 +7,8 @@ Hay dos adaptadores locales con el mismo contrato lógico estricto —scope cerr
 
 No son byte-idénticos ni importables entre sí: la PWA conserva conversaciones, propuestas revisadas, outbox y estado ACK v1 que no existen en el corpus SQL v2; SQL conserva historia/grants/feed v2 que la PWA no inventa. Ninguno es backup continuo, réplica, disaster recovery, archivo tributario/legal, cifrado, firma ni custodia cloud.
 
+El CSV+manifest de **Informes** tampoco es un tercer backup: es una vista allowlisted y filtrada de eventos aceptados, sin outbox, políticas, memoria ni material suficiente para restore. No se importa. Su contrato está en [`local-reports.md`](local-reports.md).
+
 ## PWA: exportación y restore manual
 
 La única entrada secundaria **Respaldo local** vive junto a espacios/agentes, no en un dashboard. Exporta el espacio activo a JSON determinista con campos cerrados, versión/canonicalización/esquema, CLP decimal-string, orden local/FIFO explícito, conteos, SHA-256 por sección, digest lógico y checksum de todo el archivo. Incluye actividades y propuestas confirmadas, medio de pago, recibos/ACK/rechazos, idempotencia/outbox y ordinal, asignaciones/políticas/cambios de control, presupuestos y memoria local del espacio. Solo usa esos campos de dominio: excluye leases de sync, caches, estado de modal/composer, sesiones, credenciales y secretos de aplicación.

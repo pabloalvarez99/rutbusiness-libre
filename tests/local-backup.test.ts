@@ -14,6 +14,7 @@ import {
   validateLocalBackup,
 } from "../app/local-backup.ts";
 import type { BrowserPersistedState, LocalBackupBundle } from "../app/local-backup.ts";
+import { deriveLocalLedgerReport, reportSourceFromBrowserState } from "../app/local-report.ts";
 import { enqueueLocalChange, listOutbox, loadLocalState, readLocalRecoverySnapshot } from "../app/local-store.ts";
 import type { OutboxItem, SyncAck } from "../app/sync-contract.ts";
 
@@ -219,6 +220,34 @@ test("duplicate IDs and resigned amount, payment, and reviewed binding tampering
   reviewed.sections.activities[0].description = "Payload cambiado";
   await resign(reviewed);
   await assert.rejects(validateLocalBackup(canonicalStringify(reviewed), PROFILE, SPACE.id), /payload económico cambiado/u);
+});
+
+test("accepted-ledger report is digest-equivalent after guarded backup validation and restore", async () => {
+  const state = confirmedState();
+  const authorizedAgents = state.agents.filter((agent) => agent.spaceId === SPACE.id).map((agent) => ({ id: agent.id, name: agent.name }));
+  const reportFor = async (candidate: BrowserPersistedState, outbox: OutboxItem[] = []) => {
+    const source = reportSourceFromBrowserState({
+      state: candidate, outbox, spaceId: SPACE.id, profileId: PROFILE, authorizedAgents, synthetic: false,
+    });
+    return deriveLocalLedgerReport({
+      spaceId: SPACE.id, synthetic: false, authorizedAgents, ...source,
+      filters: {
+        dateStart: "2026-01-02", dateEnd: "2026-01-02", timeZone: "UTC",
+        paymentMethod: "all", eventType: "all", agentAssignmentId: null,
+      },
+    });
+  };
+  const before = await reportFor(state);
+  const exported = await createLocalBackup(PROFILE, SPACE, state, "2026-02-03T04:05:06.000Z");
+  const validated = await validateLocalBackup(exported.contents, PROFILE, SPACE);
+  await restoreValidatedLocalBackup(validated, emptyState());
+  const restored = await loadLocalState<BrowserPersistedState>();
+  assert.ok(restored);
+  const after = await reportFor(restored, await listOutbox());
+  assert.equal(after.sourceLedgerDigest, before.sourceLedgerDigest);
+  assert.equal(after.logicalDigest, before.logicalDigest);
+  assert.deepEqual(after.totals, before.totals);
+  assert.deepEqual(after.rows, before.rows);
 });
 
 test("confirmed ACK/payment tampering and regressing sequences are rejected even with fresh digests", async () => {

@@ -39,7 +39,7 @@ Tier local reducido:
 npm run conformance:local
 ```
 
-Corre lint, contratos TypeScript, dinero, IndexedDB/fallback/outbox/scheduler, formato, clippy, Rust completo, SQLite chaos/restore y el reporte SQLite de 100 eventos. Las tres matrices independientes se lanzan en paralelo. Este tier **no verifica PostgreSQL** y su salida no debe presentarse como evidencia RLS.
+Corre lint, contratos TypeScript, dinero, IndexedDB/fallback/outbox/scheduler, goldens de informe local/CSV, formato, clippy, Rust completo, SQLite chaos/restore y el reporte SQLite de 100 eventos. Las tres matrices independientes se lanzan en paralelo. Este tier **no verifica PostgreSQL** y su salida no debe presentarse como evidencia RLS.
 
 Tier completo CI/operador:
 
@@ -47,7 +47,7 @@ Tier completo CI/operador:
 npm run conformance:full
 ```
 
-Corre en paralelo el gate web completo (build Cloudflare, build Vercel, navegador y tests) y el gate Rust completo (format, clippy, contratos, API, SQLite, backup/restore y chaos). Después, sin competir por memoria, levanta PostgreSQL 17 efímero y ejecuta corpus, concurrencia, fallas, restore cross-engine, probes negativos RLS y reportes de escala para ambos motores. Docker/PostgreSQL ausente es error, nunca skip.
+Corre en paralelo el gate web completo (build Cloudflare, build Vercel, navegador, informe offline/multitab y tests) y el gate Rust completo (format, clippy, contratos, API, SQLite, backup/restore y chaos). Después, sin competir por memoria, levanta PostgreSQL 17 efímero y ejecuta corpus, concurrencia, fallas, restore cross-engine, probes negativos RLS y reportes de escala para ambos motores. Docker/PostgreSQL ausente es error, nunca skip.
 
 `RUTBUSINESS_CONFORMANCE_WORKERS` acepta 1–8 y también fija `CARGO_BUILD_JOBS`; el default 8 corresponde al host de 8 cores/24 GiB. PostgreSQL runtime conserva su pool 1–8 y SQLite una conexión escritora. No se ejecutan dos matrices PostgreSQL destructivas a la vez.
 
