@@ -106,6 +106,8 @@ export type FinancialOutboxItem = {
   assignmentId?: string;
   command: ConfirmedCommand;
   queuedAt: string;
+  /** Required only for the reserved local synthetic scope; never serialized onto the wire. */
+  demoGeneration?: number;
   /** Assigned transactionally by local-store; callers never choose ledger order. */
   enqueueOrdinal?: number;
 };
@@ -116,6 +118,8 @@ export type AgentControlOutboxItem = {
   assignmentId: string;
   command: AgentControlCommand;
   queuedAt: string;
+  /** Required only for the reserved local synthetic scope; never serialized onto the wire. */
+  demoGeneration?: number;
   /** Assigned transactionally by local-store; callers never choose ledger order. */
   enqueueOrdinal?: number;
 };

@@ -9,6 +9,15 @@ import {
   LOCAL_STATE_STORE,
 } from "./local-migrations.ts";
 import { beginLocalOperation } from "./local-operation.ts";
+import {
+  createSyntheticDemoSeed,
+  isSyntheticDemoSession,
+  isSyntheticDemoSpace,
+  SYNTHETIC_DEMO_LIFECYCLE_KEY,
+  SYNTHETIC_DEMO_SPACE,
+  withoutSyntheticDemoScope,
+} from "./synthetic-demo.ts";
+import type { SyntheticDemoHostState, SyntheticDemoSession } from "./synthetic-demo.ts";
 import type {
   AgentControlAck,
   AgentControlOutboxItem,
@@ -77,6 +86,16 @@ type FallbackEnvelope<T> = {
   nextEnqueueOrdinal: number;
   coordinators: Record<string, DrainCoordinator>;
 };
+type SyntheticDemoDurableState = DurableAgentState & SyntheticDemoHostState;
+type SyntheticDemoLifecycle = {
+  key: typeof SYNTHETIC_DEMO_LIFECYCLE_KEY;
+  generation: number;
+  active: boolean;
+  priorStateWasNull: boolean;
+};
+const SYNTHETIC_DEMO_FALLBACK_LIFECYCLE_KEY = "rutbusiness.synthetic-demo.lifecycle.v1";
+
+export type SyntheticDemoResetResult = "reset" | "already-reset" | "newer-session";
 
 /** Allowlisted durable facts used by the browser backup transport. */
 export type LocalRecoverySnapshot<T> = {
@@ -140,6 +159,65 @@ function writeFallback<T>(envelope: FallbackEnvelope<T>): void {
   localStorage.setItem(FALLBACK_KEY, JSON.stringify(envelope));
 }
 
+function readFallbackDemoLifecycle(): SyntheticDemoLifecycle | null {
+  const raw = localStorage.getItem(SYNTHETIC_DEMO_FALLBACK_LIFECYCLE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SyntheticDemoLifecycle>;
+    if (parsed.key !== SYNTHETIC_DEMO_LIFECYCLE_KEY || !Number.isSafeInteger(parsed.generation)
+      || Number(parsed.generation) < 0 || typeof parsed.active !== "boolean" || typeof parsed.priorStateWasNull !== "boolean") return null;
+    return parsed as SyntheticDemoLifecycle;
+  } catch {
+    return null;
+  }
+}
+
+function writeFallbackDemoLifecycle(lifecycle: SyntheticDemoLifecycle): void {
+  localStorage.setItem(SYNTHETIC_DEMO_FALLBACK_LIFECYCLE_KEY, JSON.stringify(lifecycle));
+}
+
+function emptySyntheticDemoHostState(): SyntheticDemoDurableState {
+  return { activities: [], agents: [], agentChanges: [], messages: {} };
+}
+
+function addSyntheticDemoSeed<T extends SyntheticDemoDurableState>(state: T, generation: number): { state: T; outbox: OutboxItem } {
+  const clean = withoutSyntheticDemoScope(state);
+  const seed = createSyntheticDemoSeed(generation);
+  return {
+    state: {
+      ...clean,
+      activities: [...clean.activities, seed.activity],
+      agents: [...clean.agents, seed.agent],
+      messages: { ...clean.messages, [`${SYNTHETIC_DEMO_SPACE.id}:${seed.agent.id}`]: seed.messages },
+      syntheticDemo: seed.session,
+    } as T,
+    outbox: seed.outbox,
+  };
+}
+
+function isEmptyAfterSyntheticDemo<T extends SyntheticDemoDurableState>(state: T): boolean {
+  const known = new Set(["activities", "agents", "agentChanges", "messages"]);
+  return state.activities.length === 0 && state.agents.length === 0 && state.agentChanges.length === 0
+    && Object.keys(state.messages).length === 0 && Object.keys(state).every((key) => known.has(key));
+}
+
+function fenceSyntheticDemoFromIncoming<T extends DurableState>(incoming: T, lifecycle: SyntheticDemoLifecycle | null | undefined): T {
+  const candidate = incoming as unknown as Partial<SyntheticDemoDurableState>;
+  if (!isSyntheticDemoSession(candidate.syntheticDemo)) return incoming;
+  if (lifecycle?.active && lifecycle.generation === candidate.syntheticDemo.generation) return incoming;
+  return withoutSyntheticDemoScope(candidate as SyntheticDemoDurableState) as unknown as T;
+}
+
+function assertActiveSyntheticDemo(state: SyntheticDemoDurableState | null, item: OutboxItem, lifecycle?: SyntheticDemoLifecycle | null): SyntheticDemoSession {
+  const generation = item.demoGeneration;
+  if (!state || !isSyntheticDemoSession(state.syntheticDemo) || !Number.isSafeInteger(generation)
+    || state.syntheticDemo.generation !== generation
+    || !lifecycle || !lifecycle.active || lifecycle.generation !== generation) {
+    throw new Error("Esta sesión ficticia ya fue restablecida en otra pestaña; no se guardó el registro.");
+  }
+  return state.syntheticDemo;
+}
+
 let fallbackTail: Promise<void> = Promise.resolve();
 
 async function withFallbackLock<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -198,6 +276,22 @@ function mergeMessages(current: unknown, incoming: unknown): unknown {
 
 function mergeEnqueueState<T extends DurableState>(current: T | null, incoming: T, item: OutboxItem): T {
   if (!current) return incoming;
+  if (isSyntheticDemoSpace(item.spaceId)) {
+    // A demo tab may have the static real-space defaults in memory. Never let
+    // those stale/default values become writes: merge only the reserved scope.
+    const currentDemo = current as unknown as SyntheticDemoDurableState;
+    const incomingDemo = incoming as unknown as SyntheticDemoDurableState;
+    const prefix = `${SYNTHETIC_DEMO_SPACE.id}:`;
+    const incomingMessages = Object.fromEntries(Object.entries(incomingDemo.messages).filter(([scope]) => scope.startsWith(prefix)));
+    return {
+      ...currentDemo,
+      activities: unionRecords(currentDemo.activities, incomingDemo.activities.filter((entry) => isSyntheticDemoSpace(entry.spaceId))),
+      agents: unionRecords(currentDemo.agents, incomingDemo.agents.filter((entry) => isSyntheticDemoSpace(entry.spaceId))),
+      agentChanges: unionRecords(currentDemo.agentChanges, incomingDemo.agentChanges.filter((entry) => isSyntheticDemoSpace(entry.spaceId))),
+      messages: mergeMessages(currentDemo.messages, incomingMessages),
+      syntheticDemo: incomingDemo.syntheticDemo,
+    } as unknown as T;
+  }
   const merged = { ...incoming, ...current } as T;
   merged.activities = unionRecords(current.activities, incoming.activities) as T["activities"];
 
@@ -348,6 +442,164 @@ export async function isLocalRecoveryTargetEmpty(): Promise<boolean> {
   }
 }
 
+/** Installs or resumes the one reserved synthetic scope without touching another scope. */
+export async function installSyntheticDemo<T extends SyntheticDemoDurableState>(): Promise<T> {
+  let installed: T;
+  if (!hasIndexedDb()) {
+    installed = await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      const lifecycle = readFallbackDemoLifecycle();
+      const current = fallback.state;
+      if (lifecycle?.active && current && isSyntheticDemoSession(current.syntheticDemo)
+        && current.syntheticDemo.generation === lifecycle.generation) return current;
+      const generation = (lifecycle?.generation ?? 0) + 1;
+      const seeded = addSyntheticDemoSeed((current ?? emptySyntheticDemoHostState()) as T, generation);
+      let next = fallback.nextEnqueueOrdinal;
+      for (const existing of fallback.outbox) next = Math.max(next, Number(existing.enqueueOrdinal ?? 0));
+      next += 1;
+      const outbox = [
+        ...fallback.outbox.filter((item) => !isSyntheticDemoSpace(item.spaceId)),
+        { ...seeded.outbox, enqueueOrdinal: next },
+      ];
+      const nextLifecycle: SyntheticDemoLifecycle = {
+        key: SYNTHETIC_DEMO_LIFECYCLE_KEY,
+        generation,
+        active: true,
+        priorStateWasNull: current === null,
+      };
+      writeFallback({ ...fallback, state: seeded.state, outbox, nextEnqueueOrdinal: next });
+      writeFallbackDemoLifecycle(nextLifecycle);
+      return seeded.state;
+    });
+  } else {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+      const stateStore = transaction.objectStore(STATE_STORE);
+      const outboxStore = transaction.objectStore(OUTBOX_STORE);
+      const metaStore = transaction.objectStore(META_STORE);
+      const [stored, outbox, counter, lifecycle] = await Promise.all([
+        requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+        requestValue(outboxStore.getAll() as IDBRequest<OutboxItem[]>),
+        requestValue(metaStore.get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+        requestValue(metaStore.get(SYNTHETIC_DEMO_LIFECYCLE_KEY) as IDBRequest<SyntheticDemoLifecycle | undefined>),
+      ]);
+      if (lifecycle?.active && stored && isSyntheticDemoSession(stored.value.syntheticDemo)
+        && stored.value.syntheticDemo.generation === lifecycle.generation) {
+        installed = stored.value;
+        await transactionDone(transaction);
+      } else {
+        const generation = (lifecycle?.generation ?? 0) + 1;
+        const seeded = addSyntheticDemoSeed((stored?.value ?? emptySyntheticDemoHostState()) as T, generation);
+        for (const item of outbox.filter((candidate) => isSyntheticDemoSpace(candidate.spaceId))) outboxStore.delete(item.id);
+        const next = Math.max(counter?.value ?? 0, ...outbox.map((item) => Number(item.enqueueOrdinal ?? 0))) + 1;
+        outboxStore.put({ ...seeded.outbox, enqueueOrdinal: next });
+        stateStore.put({ key: "current", value: seeded.state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+        metaStore.put({ key: ORDINAL_KEY, value: next } satisfies CounterRecord);
+        metaStore.put({
+          key: SYNTHETIC_DEMO_LIFECYCLE_KEY,
+          generation,
+          active: true,
+          priorStateWasNull: !stored,
+        } satisfies SyntheticDemoLifecycle);
+        installed = seeded.state;
+        await transactionDone(transaction);
+      }
+    } finally {
+      database.close();
+    }
+  }
+  announceLocalChange("state");
+  return installed;
+}
+
+/** Marks the local export outcome while fencing stale tabs by demo generation. */
+export async function markSyntheticDemoBackupExported<T extends SyntheticDemoDurableState>(generation: number): Promise<T> {
+  let updated: T;
+  if (!hasIndexedDb()) {
+    updated = await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      const lifecycle = readFallbackDemoLifecycle();
+      const session = assertActiveSyntheticDemo(fallback.state, { ...createSyntheticDemoSeed(generation).outbox, demoGeneration: generation }, lifecycle);
+      const state = { ...fallback.state, syntheticDemo: { ...session, backupExported: true } } as T;
+      writeFallback({ ...fallback, state });
+      return state;
+    });
+  } else {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction([STATE_STORE, META_STORE], "readwrite", { durability: "strict" });
+      const stateStore = transaction.objectStore(STATE_STORE);
+      const metaStore = transaction.objectStore(META_STORE);
+      const [stored, lifecycle] = await Promise.all([
+        requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+        requestValue(metaStore.get(SYNTHETIC_DEMO_LIFECYCLE_KEY) as IDBRequest<SyntheticDemoLifecycle | undefined>),
+      ]);
+      const session = assertActiveSyntheticDemo(stored?.value ?? null, { ...createSyntheticDemoSeed(generation).outbox, demoGeneration: generation }, lifecycle);
+      updated = { ...stored!.value, syntheticDemo: { ...session, backupExported: true } };
+      stateStore.put({ key: "current", value: updated, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+      await transactionDone(transaction);
+    } finally {
+      database.close();
+    }
+  }
+  announceLocalChange("state");
+  return updated;
+}
+
+/**
+ * Deletes only the compile-time reserved demo scope. The generation fence makes
+ * a stale tab lose instead of resurrecting demo records after reset.
+ */
+export async function resetSyntheticDemo<T extends SyntheticDemoDurableState>(expectedGeneration: number): Promise<SyntheticDemoResetResult> {
+  let result: SyntheticDemoResetResult;
+  if (!hasIndexedDb()) {
+    result = await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      const lifecycle = readFallbackDemoLifecycle();
+      if ((lifecycle?.generation ?? 0) > expectedGeneration) return "newer-session";
+      if (!lifecycle?.active || lifecycle.generation !== expectedGeneration || !fallback.state
+        || !isSyntheticDemoSession(fallback.state.syntheticDemo) || fallback.state.syntheticDemo.generation !== expectedGeneration) return "already-reset";
+      const clean = withoutSyntheticDemoScope(fallback.state);
+      const state = lifecycle.priorStateWasNull && isEmptyAfterSyntheticDemo(clean) ? null : clean;
+      writeFallback({ ...fallback, state, outbox: fallback.outbox.filter((item) => !isSyntheticDemoSpace(item.spaceId)) });
+      writeFallbackDemoLifecycle({ ...lifecycle, active: false });
+      return "reset";
+    });
+  } else {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+      const stateStore = transaction.objectStore(STATE_STORE);
+      const outboxStore = transaction.objectStore(OUTBOX_STORE);
+      const metaStore = transaction.objectStore(META_STORE);
+      const [stored, outbox, lifecycle] = await Promise.all([
+        requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+        requestValue(outboxStore.getAll() as IDBRequest<OutboxItem[]>),
+        requestValue(metaStore.get(SYNTHETIC_DEMO_LIFECYCLE_KEY) as IDBRequest<SyntheticDemoLifecycle | undefined>),
+      ]);
+      if ((lifecycle?.generation ?? 0) > expectedGeneration) {
+        result = "newer-session";
+      } else if (!lifecycle?.active || lifecycle.generation !== expectedGeneration || !stored
+        || !isSyntheticDemoSession(stored.value.syntheticDemo) || stored.value.syntheticDemo.generation !== expectedGeneration) {
+        result = "already-reset";
+      } else {
+        const clean = withoutSyntheticDemoScope(stored.value);
+        if (lifecycle.priorStateWasNull && isEmptyAfterSyntheticDemo(clean)) stateStore.delete("current");
+        else stateStore.put({ key: "current", value: clean, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+        for (const item of outbox.filter((candidate) => isSyntheticDemoSpace(candidate.spaceId))) outboxStore.delete(item.id);
+        metaStore.put({ ...lifecycle, active: false } satisfies SyntheticDemoLifecycle);
+        result = "reset";
+      }
+      await transactionDone(transaction);
+    } finally {
+      database.close();
+    }
+  }
+  if (result !== "newer-session") announceLocalChange("state");
+  return result;
+}
+
 /**
  * Restores only into a logically empty profile. IndexedDB publishes state,
  * outbox, and FIFO metadata in one strict transaction; localStorage publishes
@@ -414,16 +666,19 @@ export async function persistLocalState<T extends DurableState>(state: T): Promi
   if (!hasIndexedDb()) {
     await withFallbackLock(() => {
       const fallback = readFallback<T>();
-      writeFallback({ ...fallback, state: mergePersistedState(fallback.state, state) });
+      writeFallback({ ...fallback, state: mergePersistedState(fallback.state, fenceSyntheticDemoFromIncoming(state, readFallbackDemoLifecycle())) });
     });
     return;
   }
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(STATE_STORE, "readwrite", { durability: "strict" });
+    const transaction = database.transaction([STATE_STORE, META_STORE], "readwrite", { durability: "strict" });
     const store = transaction.objectStore(STATE_STORE);
-    const current = await requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>);
-    store.put({ key: "current", value: mergePersistedState(current?.value ?? null, state), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+    const [current, lifecycle] = await Promise.all([
+      requestValue(store.get("current") as IDBRequest<StoredState<T> | undefined>),
+      requestValue(transaction.objectStore(META_STORE).get(SYNTHETIC_DEMO_LIFECYCLE_KEY) as IDBRequest<SyntheticDemoLifecycle | undefined>),
+    ]);
+    store.put({ key: "current", value: mergePersistedState(current?.value ?? null, fenceSyntheticDemoFromIncoming(state, lifecycle)), updatedAt: new Date().toISOString() } satisfies StoredState<T>);
     await transactionDone(transaction);
   } finally {
     database.close();
@@ -440,12 +695,17 @@ export async function enqueueLocalChange<T extends DurableState>(state: T, item:
   if (!hasIndexedDb()) {
     committed = await withFallbackLock(() => {
       const fallback = readFallback<T>();
+      const demoLifecycle = readFallbackDemoLifecycle();
+      if (isSyntheticDemoSpace(item.spaceId)) {
+        assertActiveSyntheticDemo(fallback.state as unknown as SyntheticDemoDurableState | null, item, demoLifecycle);
+      }
+      const fencedState = fenceSyntheticDemoFromIncoming(state, demoLifecycle);
       let nextOrdinal = fallback.nextEnqueueOrdinal;
       for (const legacy of fallback.outbox.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
         nextOrdinal += 1;
         legacy.enqueueOrdinal = nextOrdinal;
       }
-      const merged = mergeEnqueueState(fallback.state, state, item);
+      const merged = mergeEnqueueState(fallback.state, fencedState, item);
       const existing = fallback.outbox.find((candidate) => candidate.id === item.id);
       const ordinal = existing?.enqueueOrdinal ?? nextOrdinal + 1;
       const queued = existing ?? { ...item, enqueueOrdinal: ordinal };
@@ -455,7 +715,7 @@ export async function enqueueLocalChange<T extends DurableState>(state: T, item:
       const profileId = itemProfileId(item);
       const key = coordinatorKey(profileId);
       const coordinator = fallback.coordinators[key];
-      const coordinators = {
+      const coordinators = isSyntheticDemoSpace(item.spaceId) ? fallback.coordinators : {
         ...fallback.coordinators,
         [key]: coordinator
           ? { ...coordinator, pending: true }
@@ -476,11 +736,15 @@ export async function enqueueLocalChange<T extends DurableState>(state: T, item:
       const stateStore = transaction.objectStore(STATE_STORE);
       const outboxStore = transaction.objectStore(OUTBOX_STORE);
       const metaStore = transaction.objectStore(META_STORE);
-      const [stored, existingItems, counter] = await Promise.all([
+      const [stored, existingItems, counter, demoLifecycle] = await Promise.all([
         requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
         requestValue(outboxStore.getAll() as IDBRequest<OutboxItem[]>),
         requestValue(metaStore.get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+        requestValue(metaStore.get(SYNTHETIC_DEMO_LIFECYCLE_KEY) as IDBRequest<SyntheticDemoLifecycle | undefined>),
       ]);
+      if (isSyntheticDemoSpace(item.spaceId)) {
+        assertActiveSyntheticDemo(stored?.value as unknown as SyntheticDemoDurableState | null, item, demoLifecycle);
+      }
       let nextOrdinal = Math.max(
         counter?.value ?? 0,
         ...existingItems.map((candidate) => Number.isSafeInteger(candidate.enqueueOrdinal) ? Number(candidate.enqueueOrdinal) : 0),
@@ -493,14 +757,14 @@ export async function enqueueLocalChange<T extends DurableState>(state: T, item:
         outboxStore.put(legacy);
       }
       const existing = existingItems.find((candidate) => candidate.id === item.id);
-      committed = mergeEnqueueState(stored?.value ?? null, state, item);
+      committed = mergeEnqueueState(stored?.value ?? null, fenceSyntheticDemoFromIncoming(state, demoLifecycle), item);
       stateStore.put({ key: "current", value: committed, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
       if (!existing && !isTerminalChange(committed, item)) {
         nextOrdinal += 1;
         outboxStore.put({ ...item, enqueueOrdinal: nextOrdinal });
       }
       if (nextOrdinal !== (counter?.value ?? 0)) metaStore.put({ key: ORDINAL_KEY, value: nextOrdinal } satisfies CounterRecord);
-      await markCoordinatorPending(metaStore, itemProfileId(item));
+      if (!isSyntheticDemoSpace(item.spaceId)) await markCoordinatorPending(metaStore, itemProfileId(item));
       await transactionDone(transaction);
     } finally {
       database.close();

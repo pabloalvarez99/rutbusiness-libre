@@ -6,11 +6,14 @@ import {
   acknowledgeDeniedOutboxItem,
   acknowledgeOutboxItem,
   enqueueLocalChange,
+  installSyntheticDemo,
   listOutbox,
   loadLocalState,
   LOCAL_CHANGE_CHANNEL,
   markAgentControlError,
   markOutboxError,
+  markSyntheticDemoBackupExported,
+  resetSyntheticDemo,
 } from "./local-store";
 import { agentScopeKey } from "./agent-scope";
 import {
@@ -35,6 +38,15 @@ import {
   validateDenialReceipt,
   validateReconciliation,
 } from "./sync-contract";
+import {
+  isSyntheticDemoSpace,
+  SYNTHETIC_DEMO_AGENT_ID,
+  SYNTHETIC_DEMO_GUIDED_SALE,
+  SYNTHETIC_DEMO_LABEL,
+  SYNTHETIC_DEMO_PROFILE,
+  SYNTHETIC_DEMO_SPACE,
+} from "./synthetic-demo";
+import type { SyntheticDemoSession } from "./synthetic-demo";
 import type {
   AgentControlOutboxItem,
   Capability,
@@ -83,11 +95,11 @@ type Activity = {
 };
 type Message = { id: string; from: "person" | "agent"; body: string; authorName?: string };
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
-type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[] };
+type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; syntheticDemo?: SyntheticDemoSession };
 type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
 type DraftField = "kind" | "description" | "amount" | "person" | "paymentMethod";
 type DraftErrors = Partial<Record<DraftField, string>>;
-type DraftContext = { spaceId: string; assignmentId: string; messageScope: string };
+type DraftContext = { spaceId: string; assignmentId: string; messageScope: string; demoProposal: boolean };
 
 const spaces: Space[] = [
   { id: "0195f000-0000-7000-8000-000000000001", name: "Feria del sábado", kind: "negocio" },
@@ -155,6 +167,11 @@ export function Workbench() {
   const [agentChanges, setAgentChanges] = useState<AgentChange[]>([]);
   const [messages, setMessages] = useState<Record<string, Message[]>>(initialMessages);
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [syntheticDemo, setSyntheticDemo] = useState<SyntheticDemoSession | null>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoResetConfirming, setDemoResetConfirming] = useState(false);
+  const [demoResetConfirmed, setDemoResetConfirmed] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
   const [composer, setComposer] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftContext, setDraftContext] = useState<DraftContext | null>(null);
@@ -191,13 +208,26 @@ export function Workbench() {
   const pendingProposalFocus = useRef<HTMLElement | null>(null);
   const proposalTitleRef = useRef<HTMLHeadingElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const demoTitleRef = useRef<HTMLHeadingElement>(null);
+  const demoResetTitleRef = useRef<HTMLHeadingElement>(null);
+  const demoEntryRef = useRef<HTMLButtonElement>(null);
   const applyStoredState = useCallback((stored: PersistedState | null) => {
-    if (!stored) return;
-    setActivities(stored.activities ?? []);
-    setMessages({ ...initialMessages, ...(stored.messages ?? {}) });
-    setAgents(stored.agents ?? seedAgents);
-    setAgentChanges(stored.agentChanges ?? []);
-  }, []);
+    setActivities(stored?.activities ?? []);
+    setMessages({ ...initialMessages, ...(stored?.messages ?? {}) });
+    const byScope = new Map(seedAgents.map((candidate) => [`${candidate.spaceId}:${candidate.id}`, candidate]));
+    for (const candidate of stored?.agents ?? []) byScope.set(`${candidate.spaceId}:${candidate.id}`, candidate);
+    setAgents([...byScope.values()]);
+    setAgentChanges(stored?.agentChanges ?? []);
+    setSyntheticDemo(stored?.syntheticDemo ?? null);
+    if (isSyntheticDemoSpace(spaceId) && !stored?.syntheticDemo) {
+      setSpaceId(spaces[0].id);
+      setAgentId(seedAgents[0].id);
+      setDraft(null);
+      setDraftContext(null);
+      setDemoResetConfirming(false);
+      setNotice("La demostración fue restablecida en otra pestaña. Los demás espacios no cambiaron.");
+    }
+  }, [spaceId]);
 
   const runSyncPass = useCallback(async ({ renew }: { renew(): Promise<boolean> }) => {
     if (!API_BASE) return;
@@ -207,7 +237,9 @@ export function Workbench() {
     let deniedFinancial = 0;
     let failed = 0;
 
-    const items = await listOutbox();
+    // Synthetic commands are a local evaluation transport and are never
+    // eligible for either network endpoint.
+    const items = (await listOutbox()).filter((item) => !isSyntheticDemoSpace(item.spaceId));
     // One ordinal stream matters: a revocation must reach Rust before a later movement.
     for (const item of items) {
       if (!await renew()) {
@@ -292,7 +324,7 @@ export function Workbench() {
         reconciliationFailed = true;
       }
     }
-    const pending = (await listOutbox()).length;
+    const pending = (await listOutbox()).filter((item) => !isSyntheticDemoSpace(item.spaceId)).length;
     setNotice(describeSyncOutcome({
       confirmedFinancial,
       confirmedControls,
@@ -310,6 +342,10 @@ export function Workbench() {
   }), [runSyncPass]);
 
   const synchronize = useCallback(async () => {
+    if (isSyntheticDemoSpace(spaceId)) {
+      setNotice("Demostración local: estos datos ficticios no se envían por red.");
+      return;
+    }
     if (!API_BASE) {
       setNotice("Sin servidor de sincronización configurado. Tus registros están guardados solo en este dispositivo.");
       return;
@@ -318,7 +354,7 @@ export function Workbench() {
     await scheduler.request().catch((error) => {
       setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. La cola local permanece durable.`);
     });
-  }, [scheduler]);
+  }, [scheduler, spaceId]);
 
   useEffect(() => {
     let active = true;
@@ -393,6 +429,15 @@ export function Workbench() {
     }
   }, [backupOpen]);
 
+  const syntheticDemoGeneration = syntheticDemo?.generation;
+  useEffect(() => {
+    if (isSyntheticDemoSpace(spaceId) && syntheticDemoGeneration) window.requestAnimationFrame(() => demoTitleRef.current?.focus());
+  }, [spaceId, syntheticDemoGeneration]);
+
+  useEffect(() => {
+    if (demoResetConfirming) window.requestAnimationFrame(() => demoResetTitleRef.current?.focus());
+  }, [demoResetConfirming]);
+
   useEffect(() => {
     if (!draft && pendingProposalFocus.current) {
       const target = pendingProposalFocus.current;
@@ -422,8 +467,10 @@ export function Workbench() {
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [menuOpen, studioOpen, backupOpen, backupBusy]);
 
-  const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
-  const availableAgents = agents.filter((agent) => agent.spaceId === spaceId);
+  const demoMode = isSyntheticDemoSpace(spaceId) && syntheticDemo !== null;
+  const space = demoMode ? SYNTHETIC_DEMO_SPACE : spaces.find((item) => item.id === spaceId) ?? spaces[0];
+  const visibleSpaces: readonly Space[] = demoMode ? [SYNTHETIC_DEMO_SPACE] : spaces;
+  const availableAgents = agents.filter((agent) => agent.spaceId === space.id);
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
   const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
   const spaceMessages = messages[messageScope] ?? [];
@@ -431,11 +478,13 @@ export function Workbench() {
     .filter((activity) => activity.spaceId === spaceId && activity.agentAssignmentId === agent?.id)
     .slice()
     .reverse();
-  const pendingSync = activities.filter((activity) => activity.syncStatus === "queued" || activity.syncStatus === "error").length
-    + agentChanges.filter((change) => change.syncStatus === "queued" || change.syncStatus === "error").length;
+  const pendingSync = activities.filter((activity) => !isSyntheticDemoSpace(activity.spaceId) && (activity.syncStatus === "queued" || activity.syncStatus === "error")).length
+    + agentChanges.filter((change) => !isSyntheticDemoSpace(change.spaceId) && (change.syncStatus === "queued" || change.syncStatus === "error")).length;
   const totalToday = activities
     .filter((item) => item.spaceId === spaceId && (item.kind === "sale" || item.kind === "payment"))
     .reduce((sum, item) => sum + item.amountClp, 0);
+  const guidedDemoSaleSaved = activities.some((activity) => activity.spaceId === SYNTHETIC_DEMO_SPACE.id
+    && activity.receipt === SYNTHETIC_DEMO_GUIDED_SALE.receipt);
 
   function focusProposal() {
     window.requestAnimationFrame(() => proposalTitleRef.current?.focus());
@@ -453,7 +502,92 @@ export function Workbench() {
   }
 
   function currentLocalState(): PersistedState {
-    return { activities, messages, agents, agentChanges };
+    return { activities, messages, agents, agentChanges, ...(syntheticDemo ? { syntheticDemo } : {}) };
+  }
+
+  async function enterSyntheticDemo() {
+    if (demoBusy) return;
+    if (draft) { blockContextChange(); return; }
+    setDemoBusy(true);
+    setDemoError(null);
+    try {
+      const stored = await installSyntheticDemo<PersistedState>();
+      applyStoredState(stored);
+      setSpaceId(SYNTHETIC_DEMO_SPACE.id);
+      setAgentId(SYNTHETIC_DEMO_AGENT_ID);
+      setMenuOpen(false);
+      restoreMenuFocus.current = false;
+      setDemoResetConfirming(false);
+      setDemoResetConfirmed(false);
+      setNotice("Entraste a Datos ficticios / demostración. No se usará la red.");
+      window.requestAnimationFrame(() => demoTitleRef.current?.focus());
+    } catch (error) {
+      setDemoError(error instanceof Error ? error.message : "No se pudo preparar la demostración local.");
+      setNotice("No se inició la demostración; los espacios existentes no cambiaron.");
+    } finally {
+      setDemoBusy(false);
+    }
+  }
+
+  function exitSyntheticDemo() {
+    if (!demoMode) return;
+    setSpaceId(spaces[0].id);
+    setAgentId(seedAgents[0].id);
+    setDraft(null);
+    setDraftContext(null);
+    setDraftErrors({});
+    setDemoResetConfirming(false);
+    setDemoResetConfirmed(false);
+    setNotice("Saliste de la demostración. Puedes retomarla; sus datos siguen aislados y locales.");
+    window.requestAnimationFrame(() => (demoEntryRef.current ?? menuTriggerRef.current)?.focus());
+  }
+
+  function reviewGuidedDemoSale(returnFocus: HTMLElement) {
+    propose({
+      kind: "sale",
+      description: SYNTHETIC_DEMO_GUIDED_SALE.description,
+      amount: String(SYNTHETIC_DEMO_GUIDED_SALE.amountClp),
+      person: "",
+      paymentMethod: SYNTHETIC_DEMO_GUIDED_SALE.paymentMethod,
+    }, returnFocus, true);
+  }
+
+  function beginDemoReset() {
+    setDemoResetConfirming(true);
+    setDemoResetConfirmed(false);
+    setDemoError(null);
+    window.requestAnimationFrame(() => demoResetTitleRef.current?.focus());
+  }
+
+  async function confirmDemoReset() {
+    if (!syntheticDemo || !demoResetConfirmed || demoBusy) return;
+    setDemoBusy(true);
+    setDemoError(null);
+    try {
+      const result = await resetSyntheticDemo<PersistedState>(syntheticDemo.generation);
+      if (result === "newer-session") {
+        setDemoError("Otra pestaña ya inició una demostración nueva. No se borró esa sesión; vuelve a cargar antes de restablecer.");
+        setNotice("No se restableció una sesión de demostración más nueva.");
+        return;
+      }
+      const stored = await loadLocalState<PersistedState>();
+      applyStoredState(stored);
+      setSpaceId(spaces[0].id);
+      setAgentId(seedAgents[0].id);
+      setDraft(null);
+      setDraftContext(null);
+      setDemoResetConfirming(false);
+      setDemoResetConfirmed(false);
+      setNotice(result === "reset"
+        ? "Demostración restablecida. Solo se borró el espacio ficticio; los demás espacios siguen intactos."
+        : "La demostración ya estaba restablecida. Los demás espacios siguen intactos.");
+      window.requestAnimationFrame(() => demoEntryRef.current?.focus());
+    } catch (error) {
+      setDemoError(error instanceof Error ? error.message : "No se pudo restablecer la demostración.");
+      setNotice("No se completó el restablecimiento; no se aplicó un borrado parcial.");
+    } finally {
+      setDemoBusy(false);
+    }
   }
 
   function openBackup(returnFocus: HTMLElement) {
@@ -482,7 +616,8 @@ export function Workbench() {
     setBackupBusy(true);
     setBackupError(null);
     try {
-      const exported = await createLocalBackup(CONFIRMED_BY, space, currentLocalState());
+      const profileId = demoMode ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY;
+      const exported = await createLocalBackup(profileId, space, currentLocalState());
       const blob = new Blob([exported.contents], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -493,7 +628,14 @@ export function Workbench() {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 0);
-      setBackupAnnouncement(`Exportación local lista para “${space.name}”. Guarda el archivo en un lugar privado.`);
+      if (demoMode && syntheticDemo) {
+        const stored = await markSyntheticDemoBackupExported<PersistedState>(syntheticDemo.generation);
+        applyStoredState(stored);
+        setNotice("Respaldo local de demostración exportado sin usar la red.");
+        setBackupAnnouncement(`Exportación local lista: ${SYNTHETIC_DEMO_LABEL}. El archivo quedó marcado como demostración.`);
+      } else {
+        setBackupAnnouncement(`Exportación local lista para “${space.name}”. Guarda el archivo en un lugar privado.`);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "No se pudo crear el archivo";
       setBackupError(`${message}. No se descargó ningún archivo; tus datos locales no cambiaron.`);
@@ -516,7 +658,7 @@ export function Workbench() {
     try {
       const contents = await file.text();
       const [validated, empty] = await Promise.all([
-        validateLocalBackup(contents, CONFIRMED_BY, space),
+        validateLocalBackup(contents, demoMode ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY, space),
         isLocalRecoveryTargetEmpty(),
       ]);
       setBackupCandidate(validated);
@@ -578,7 +720,7 @@ export function Workbench() {
     setNotice("Cambiaste de agente. La conversación y sus registros mantienen su asignación original.");
   }
 
-  function propose(next: Draft, returnFocus: HTMLElement | null): boolean {
+  function propose(next: Draft, returnFocus: HTMLElement | null, demoProposal = false): boolean {
     if (draft) {
       setNotice("Ya hay una ficha abierta. Guárdala o cancélala antes de empezar otra.");
       focusProposal();
@@ -590,7 +732,7 @@ export function Workbench() {
     }
     proposalReturnFocus.current = returnFocus;
     setDraft(next);
-    setDraftContext({ spaceId, assignmentId: agent.id, messageScope });
+    setDraftContext({ spaceId, assignmentId: agent.id, messageScope, demoProposal });
     setDraftErrors({});
     setNotice("Revisa la ficha antes de guardar.");
     focusProposal();
@@ -655,10 +797,31 @@ export function Workbench() {
     const amountClp = amountResult.amount;
     const paymentMethod = draft.kind === "credit" ? null : draft.paymentMethod;
     if (draft.kind !== "credit" && !paymentMethod) return;
+    const demoGeneration = isSyntheticDemoSpace(draftContext.spaceId) ? syntheticDemo?.generation : undefined;
+    if (isSyntheticDemoSpace(draftContext.spaceId)) {
+      if (!demoGeneration) {
+        setNotice("Esta sesión ficticia ya no está activa. No se guardó el registro.");
+        return;
+      }
+      if (!proposalAgent.capabilities.includes(requiredCapability[draft.kind])) {
+        setNotice("El agente ficticio no tiene ese permiso. Sus grants quedan aislados en la demostración.");
+        return;
+      }
+      const usedCommands = activities.filter((candidate) => candidate.spaceId === draftContext.spaceId
+        && candidate.agentAssignmentId === draftContext.assignmentId).length;
+      if (amountClp > proposalAgent.maxCommandClp || usedCommands >= proposalAgent.maxCommands) {
+        setNotice(`La propuesta supera el límite ficticio de ${formatClp(proposalAgent.maxCommandClp)} o ${proposalAgent.maxCommands} registros. No se guardó.`);
+        return;
+      }
+      if (draftContext.demoProposal && guidedDemoSaleSaved) {
+        finishProposal("La venta guiada ya tiene un comprobante append-only; no se duplicó.");
+        return;
+      }
+    }
     setSaving(true);
-    const receipt = id();
+    const receipt = draftContext.demoProposal ? SYNTHETIC_DEMO_GUIDED_SALE.receipt : id();
     const activity: Activity = {
-      id: id(),
+      id: draftContext.demoProposal ? SYNTHETIC_DEMO_GUIDED_SALE.activityId : id(),
       spaceId: draftContext.spaceId,
       agentAssignmentId: draftContext.assignmentId,
       kind: draft.kind,
@@ -667,7 +830,7 @@ export function Workbench() {
       amountClp,
       person: draft.person.trim(),
       paymentMethod,
-      createdAt: new Date().toISOString(),
+      createdAt: draftContext.demoProposal ? SYNTHETIC_DEMO_GUIDED_SALE.createdAt : new Date().toISOString(),
       receipt,
       syncStatus: "queued",
     };
@@ -678,7 +841,9 @@ export function Workbench() {
         id: id(),
         from: "agent" as const,
         authorName: proposalAgent.name,
-        body: `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
+        body: demoGeneration
+          ? `${labels[draft.kind]} ficticia guardada localmente por ${formatClp(amountClp)} mediante ${paymentMethod}. Comprobante demo ${receipt.slice(-8)}; no se usó la red.`
+          : `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
       }],
     };
     const command: ConfirmedCommand = {
@@ -694,26 +859,32 @@ export function Workbench() {
         payment_method: paymentMethod,
         risk: "amber",
       },
-      confirmed_by: CONFIRMED_BY,
+      confirmed_by: demoGeneration ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY,
     };
     try {
-      const committed = await enqueueLocalChange<PersistedState>({ activities: nextActivities, messages: nextMessages, agents, agentChanges }, {
+      const committed = await enqueueLocalChange<PersistedState>({
+        activities: nextActivities, messages: nextMessages, agents, agentChanges,
+        ...(syntheticDemo ? { syntheticDemo } : {}),
+      }, {
         kind: "financial",
         id: receipt,
         spaceId: draftContext.spaceId,
         assignmentId: draftContext.assignmentId,
         command,
         queuedAt: activity.createdAt,
+        ...(demoGeneration ? { demoGeneration } : {}),
       });
       applyStoredState(committed);
       finishProposal(
-        !API_BASE
-          ? "Guardado solo en este dispositivo · servidor de sincronización no configurado."
-          : online
-            ? "Guardado localmente · carga en cola para subir al servidor."
-            : "Guardado localmente · carga en cola hasta que vuelva internet.",
+        demoGeneration
+          ? `Venta ficticia guardada exactamente por ${formatClp(amountClp)} mediante ${paymentMethod}. Comprobante append-only listo; no se usó la red.`
+          : !API_BASE
+            ? "Guardado solo en este dispositivo · servidor de sincronización no configurado."
+            : online
+              ? "Guardado localmente · carga en cola para subir al servidor."
+              : "Guardado localmente · carga en cola hasta que vuelva internet.",
       );
-      if (online) void synchronize();
+      if (online && !demoGeneration) void synchronize();
     } catch {
       setNotice("Error de guardado local: no se agregó el movimiento. La ficha conserva tus valores para reintentar.");
     } finally {
@@ -722,6 +893,10 @@ export function Workbench() {
   }
 
   function openStudio(existing: Agent | null) {
+    if (demoMode) {
+      setNotice("Los permisos ficticios son de solo lectura y no aparecen en espacios normales.");
+      return;
+    }
     if (draft) { blockContextChange(); return; }
     studioReturnFocus.current = menuOpen ? menuTriggerRef.current : document.activeElement as HTMLElement | null;
     const selected = existing;
@@ -858,7 +1033,7 @@ export function Workbench() {
     : undefined;
 
   return (
-    <main className="shell">
+    <main className={`shell ${demoMode ? "demo-mode" : ""}`}>
       {upgradeState.phase !== "idle" && (
         <section
           className={`upgrade-notice ${upgradeState.phase}`}
@@ -888,7 +1063,7 @@ export function Workbench() {
         <div className="space-picker"><span><small>ESPACIO ACTIVO</small><strong>{space.name}</strong></span></div>
         <div className="side-section">
           <p>ESPACIOS</p>
-          {spaces.map((item) => {
+          {visibleSpaces.map((item) => {
             const current = item.id === spaceId;
             return (
               <button className={current ? "side-item active" : "side-item"} type="button" key={item.id} aria-current={current ? "page" : undefined} onClick={() => changeSpace(item.id)}>
@@ -907,17 +1082,24 @@ export function Workbench() {
               </button>
             );
           })}
-          <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> Crear asignación</button>
+          {!demoMode && <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> Crear asignación</button>}
         </div>
         <div className="backup-entry">
+          {!demoMode && syntheticDemo && <button className="side-item quiet demo-resume" type="button" onClick={() => void enterSyntheticDemo()}>
+            <span aria-hidden="true">◇</span><span>Continuar demostración<small>Datos ficticios aislados</small></span>
+          </button>}
           <button className="side-item quiet backup-path" type="button" onClick={(event) => openBackup(event.currentTarget)}>
-            <span aria-hidden="true">⇩</span><span>Respaldo local<small>Exportar o restaurar manualmente</small></span>
+            <span aria-hidden="true">⇩</span><span>Respaldo local<small>{demoMode ? "Exportar datos ficticios" : "Exportar o restaurar manualmente"}</small></span>
           </button>
         </div>
-        <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola para subir</small></div>
+        <div className="connection"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{demoMode ? "Demostración sin red de datos" : online ? "Con internet" : "Trabajando sin internet"}<small>{demoMode ? SYNTHETIC_DEMO_LABEL : `${pendingSync} en cola para subir`}</small></div>
       </aside>
 
-      <section className="conversation" aria-labelledby="page-title" inert={!migrationReady || menuOpen || studioOpen || backupOpen ? true : undefined}>
+      <section className={`conversation ${demoMode ? "demo-active" : ""}`} aria-labelledby="page-title" inert={!migrationReady || menuOpen || studioOpen || backupOpen ? true : undefined}>
+        {demoMode && <section className="demo-bar" aria-label="Modo de demostración activo">
+          <span><strong>{SYNTHETIC_DEMO_LABEL}</strong><small>Espacio local aislado · no envía datos ni acredita cumplimiento tributario</small></span>
+          <button type="button" onClick={exitSyntheticDemo}>Salir de la demostración</button>
+        </section>}
         <header className="mobile-header">
           <button
             ref={menuTriggerRef}
@@ -931,15 +1113,58 @@ export function Workbench() {
             <span className="menu-glyph" aria-hidden="true">☰</span>
             <span className="mobile-space"><strong>{space.name}</strong><small>{agent?.name}</small></span>
           </button>
-          <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>⚙</button>
+          {demoMode
+            ? <button className="profile demo-mobile-exit" type="button" onClick={exitSyntheticDemo} aria-label="Salir de la demostración">×</button>
+            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>⚙</button>}
         </header>
 
         <header className="conversation-head">
           <div><p className="eyebrow">{space.kind} · {agent?.role}</p><h1 id="page-title">{agent?.name}</h1></div>
-          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span><button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button></div>
+          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && <button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button>}</div>
         </header>
 
         <div className="thread">
+          {demoMode && syntheticDemo && (
+            <section className="demo-walkthrough" aria-labelledby="demo-walkthrough-title">
+              <header>
+                <p className="eyebrow">Recorrido opcional · {guidedDemoSaleSaved ? syntheticDemo.backupExported ? "listo para restablecer" : "comprobante listo" : "orientación"}</p>
+                <h2 ref={demoTitleRef} id="demo-walkthrough-title" tabIndex={-1}>Practica un resultado, sin datos reales</h2>
+                <p>Perfil: <strong>{SYNTHETIC_DEMO_PROFILE.name}</strong>. Los nombres, UUID, fechas, productos, montos, pagos y comprobantes de este espacio fueron inventados para evaluación.</p>
+              </header>
+              <article className="demo-agent-proposal" aria-labelledby="demo-agent-proposal-title">
+                <div>
+                  <h3 id="demo-agent-proposal-title">Una propuesta acotada del agente</h3>
+                  <p>Registrar “{SYNTHETIC_DEMO_GUIDED_SALE.description}” por <strong>{formatClp(SYNTHETIC_DEMO_GUIDED_SALE.amountClp)}</strong> mediante <strong>transferencia</strong>.</p>
+                  <p className="demo-limits">Grant aislado: solo ventas · máximo {formatClp(agent?.maxCommandClp ?? 0)} por registro · presupuesto de {agent?.maxCommands ?? 0} registros ficticios.</p>
+                </div>
+                {!guidedDemoSaleSaved
+                  ? <button className="primary-button demo-review-sale" type="button" disabled={Boolean(draft)} onClick={(event) => reviewGuidedDemoSale(event.currentTarget)}>Revisar venta ficticia exacta</button>
+                  : <span className="demo-complete" role="status">Venta revisada y guardada</span>}
+              </article>
+              <ol className="demo-outcomes" aria-label="Resultados del recorrido">
+                <li className="complete"><strong>Orientación</strong><span>Espacio y perfil marcados como ficticios.</span></li>
+                <li className={guidedDemoSaleSaved ? "complete" : "current"} aria-current={!guidedDemoSaleSaved ? "step" : undefined}><strong>Venta exacta</strong><span>Revisa CLP entero y medio de pago antes de guardar.</span></li>
+                <li className={guidedDemoSaleSaved ? "complete" : "pending"}><strong>Comprobante e historial</strong><span>Observa el recibo local append-only debajo.</span></li>
+                <li className={syntheticDemo.backupExported ? "complete" : guidedDemoSaleSaved ? "current" : "pending"} aria-current={guidedDemoSaleSaved && !syntheticDemo.backupExported ? "step" : undefined}><strong>Respaldo local</strong><span>Exporta un JSON rotulado; no se sube.</span></li>
+                <li className="pending"><strong>Salida o reset</strong><span>Puedes salir, retomar o borrar solo este espacio.</span></li>
+              </ol>
+              <div className="demo-actions">
+                <button className="secondary-button demo-export" type="button" disabled={!guidedDemoSaleSaved || backupBusy} onClick={(event) => openBackup(event.currentTarget)}>{syntheticDemo.backupExported ? "Exportar otra copia ficticia" : "Exportar respaldo ficticio"}</button>
+                {!demoResetConfirming && <button className="secondary-button demo-reset-start" type="button" onClick={beginDemoReset}>Restablecer esta demostración</button>}
+              </div>
+              {demoResetConfirming && <section className="demo-reset-confirm" aria-labelledby="demo-reset-title">
+                <h3 ref={demoResetTitleRef} id="demo-reset-title" tabIndex={-1}>Confirma el reset exacto</h3>
+                <p>Se borrará únicamente “{SYNTHETIC_DEMO_SPACE.name}”. Ningún otro espacio, agente o registro local se tocará.</p>
+                <label><input type="checkbox" checked={demoResetConfirmed} onChange={(event) => setDemoResetConfirmed(event.target.checked)} /><span>Confirmo que quiero borrar solo los datos ficticios de esta demostración.</span></label>
+                <div>
+                  <button className="secondary-button" type="button" disabled={demoBusy} onClick={() => { setDemoResetConfirming(false); setDemoResetConfirmed(false); setDemoError(null); }}>Cancelar reset</button>
+                  <button className="primary-button demo-reset-confirm-button" type="button" disabled={!demoResetConfirmed || demoBusy} onClick={() => void confirmDemoReset()}>{demoBusy ? "Restableciendo solo la demo…" : "Borrar solo esta demostración"}</button>
+                </div>
+              </section>}
+              {demoError && <p className="demo-error" role="alert">{demoError}</p>}
+              <p className="demo-boundary">Fuera de esta demo: fiado, impuestos/SII, custodia y gobernanza. Tampoco se simulan correcciones: el contrato reserva un evento compensatorio nuevo, nunca una mutación, pero ese comando público aún no existe.</p>
+            </section>
+          )}
           {spaceMessages.map((message) => (
             <div className={`message ${message.from}`} key={message.id}>
               {message.from === "agent" && <span className="message-agent">{message.authorName ?? "Agente de esta asignación"}</span>}
@@ -947,13 +1172,20 @@ export function Workbench() {
             </div>
           ))}
           {spaceActivities.map((activity) => (
-            <article className={`sync-record ${activity.syncStatus}`} key={activity.id}>
+            <article className={`sync-record ${activity.syncStatus} ${demoMode ? "demo-receipt" : ""}`} key={activity.id} data-demo-receipt={demoMode ? activity.receipt : undefined}>
               <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
+              <span>{activity.description}</span>
               <span>{activity.kind === "credit" ? "Sin medio de pago: queda fiado" : `Medio de pago: ${activity.paymentMethod ?? "no registrado"}`}</span>
-              {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}. Esto no es un respaldo.</span>}
-              {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola para subir al servidor</span>}
-              {activity.syncStatus === "error" && <span>Error al subir: {activity.syncError ?? "no se pudo conectar"} <button type="button" onClick={() => void synchronize()}>Reintentar carga</button></span>}
-              {activity.syncStatus === "denied" && <span>Rechazado por el kernel · {activity.syncError} · recibo {activity.denialReceipt?.id.slice(-8)}. Ajusta el control y crea un registro nuevo.</span>}
+              {demoMode ? <>
+                <span>Fecha ficticia: {new Intl.DateTimeFormat("es-CL", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(activity.createdAt))}</span>
+                <span><strong>Comprobante local demo {activity.receipt.slice(-8)}</strong> · {SYNTHETIC_DEMO_LABEL}</span>
+                <span>Historial local append-only: este registro no se edita y nunca se enviará por red.</span>
+              </> : <>
+                {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}. Esto no es un respaldo.</span>}
+                {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola para subir al servidor</span>}
+                {activity.syncStatus === "error" && <span>Error al subir: {activity.syncError ?? "no se pudo conectar"} <button type="button" onClick={() => void synchronize()}>Reintentar carga</button></span>}
+                {activity.syncStatus === "denied" && <span>Rechazado por el kernel · {activity.syncError} · recibo {activity.denialReceipt?.id.slice(-8)}. Ajusta el control y crea un registro nuevo.</span>}
+              </>}
             </article>
           ))}
           {spaceActivities.length === 0 && spaceMessages.length === 1 && (
@@ -961,6 +1193,9 @@ export function Workbench() {
               <span className="agent-orbit" aria-hidden="true">R</span>
               <h2>¿Qué quieres hacer?</h2>
               <p>Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>
+              <button ref={demoEntryRef} className="secondary-button demo-entry" type="button" disabled={demoBusy} onClick={() => void enterSyntheticDemo()}>{demoBusy ? "Preparando datos ficticios…" : syntheticDemo ? "Continuar con datos ficticios" : "Explorar con datos ficticios"}</button>
+              <small>No crea cuentas, no usa datos reales y no envía información.</small>
+              {demoError && <p className="demo-error" role="alert">{demoError}</p>}
             </section>
           )}
 
@@ -977,7 +1212,7 @@ export function Workbench() {
                     setDraftErrors((current) => ({ ...current, kind: undefined, paymentMethod: undefined }));
                   }}>
                     <option value="">Elige el tipo</option>
-                    {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <option key={kind} value={kind}>{labels[kind]}</option>)}
+                    {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => <option key={kind} value={kind} disabled={demoMode && kind !== "sale"}>{labels[kind]}{demoMode && kind !== "sale" ? " · fuera de la demo" : ""}</option>)}
                   </select>
                   {kindFeedback && <span className={draftErrors.kind ? "field-error" : "field-hint"} id="proposal-kind-feedback">{kindFeedback}</span>}
                 </div>
@@ -1010,7 +1245,9 @@ export function Workbench() {
                 </>}
               </div>
               {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
-              <p className="proposal-note" id="proposal-boundary">Este es un registro interno. Al guardar queda primero en este dispositivo. Si configuraste un servidor, luego se sube y el servidor confirma que lo guardó; esa confirmación no es un respaldo. No se emite ni se envía una boleta al SII.</p>
+              <p className="proposal-note" id="proposal-boundary">{demoMode
+                ? `Esta revisión pertenece a ${SYNTHETIC_DEMO_LABEL}. Se guarda solo en el espacio ficticio local, no llama servicios externos y no acredita cumplimiento tributario.`
+                : "Este es un registro interno. Al guardar queda primero en este dispositivo. Si configuraste un servidor, luego se sube y el servidor confirma que lo guardó; esa confirmación no es un respaldo. No se emite ni se envía una boleta al SII."}</p>
               <div className="proposal-actions"><button className="secondary-button" type="button" onClick={cancelProposal}>Cancelar sin guardar</button><button className="primary-button" type="submit" disabled={saving}>{saving ? "Guardando en este dispositivo…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
             </form>
           )}
@@ -1022,7 +1259,7 @@ export function Workbench() {
             {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => {
               const allowed = agent?.capabilities.includes(requiredCapability[kind]) ?? false;
               const unavailable = !allowed || Boolean(draft);
-              const reason = !allowed ? "requiere activarlo en Control de agentes" : "termina primero la ficha abierta";
+              const reason = !allowed ? demoMode ? "está fuera de esta demostración acotada" : "requiere activarlo en Control de agentes" : "termina primero la ficha abierta";
               return <button key={kind} type="button" disabled={unavailable} aria-label={unavailable ? `${labels[kind]} no disponible: ${reason}` : `Crear ficha de ${labels[kind].toLocaleLowerCase("es-CL")}`} onClick={(event) => propose(emptyDraft(kind), event.currentTarget)}>＋ {labels[kind]}</button>;
             })}
           </div>
@@ -1033,7 +1270,7 @@ export function Workbench() {
           </form>
           {draft && <p className="sr-only" id="proposal-in-progress">Hay una ficha abierta. Guárdala o cancélala antes de escribir otro movimiento.</p>}
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{notice}</p>
-          <div className="save-status"><span className={online ? "status-dot" : "status-dot offline"} aria-hidden="true" /><span className="status-copy">{notice}</span><span>{totalToday > 0 ? `${formatClp(totalToday)} recibidos en este espacio` : "Tus espacios no mezclan datos"}</span></div>
+          <div className="save-status"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" /><span className="status-copy">{notice}</span><span>{demoMode ? SYNTHETIC_DEMO_LABEL : totalToday > 0 ? `${formatClp(totalToday)} recibidos en este espacio` : "Tus espacios no mezclan datos"}</span></div>
         </div>
       </section>
       {studioOpen && studioDraft && (
@@ -1085,18 +1322,22 @@ export function Workbench() {
         <div className="backup-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeBackup(); }}>
           <section className="backup-dialog" role="dialog" aria-modal="true" aria-labelledby="backup-title" aria-describedby="backup-intro backup-private">
             <header className="backup-head">
-              <div><p className="eyebrow">Herramienta manual · {space.name}</p><h2 id="backup-title">Respaldo local</h2></div>
+              <div><p className="eyebrow">Herramienta manual · {space.name}</p><h2 id="backup-title">{demoMode ? `Respaldo local · ${SYNTHETIC_DEMO_LABEL}` : "Respaldo local"}</h2></div>
               <button ref={backupCloseRef} className="icon-button" type="button" disabled={backupBusy} aria-label="Cerrar Respaldo local" onClick={closeBackup}>×</button>
             </header>
-            <p className="backup-intro" id="backup-intro">Descarga una copia de este espacio o restaura una copia en un perfil local nuevo y vacío. No es respaldo automático, nube ni sincronización entre dispositivos.</p>
-            <p className="private-warning" id="backup-private"><strong>Archivo privado.</strong> Contiene información de tu negocio y conversaciones locales. No está cifrado: guárdalo donde solo tú puedas acceder.</p>
+            <p className="backup-intro" id="backup-intro">{demoMode
+              ? "Descarga una copia local del recorrido. El JSON y su metadata dicen Datos ficticios / demostración; no se restaura como un espacio real."
+              : "Descarga una copia de este espacio o restaura una copia en un perfil local nuevo y vacío. No es respaldo automático, nube ni sincronización entre dispositivos."}</p>
+            <p className="private-warning" id="backup-private">{demoMode
+              ? <><strong>{SYNTHETIC_DEMO_LABEL}.</strong> No contiene un negocio, dinero, personas ni credenciales reales. Aun así, el archivo queda solo bajo tu control local.</>
+              : <><strong>Archivo privado.</strong> Contiene información de tu negocio y conversaciones locales. No está cifrado: guárdalo donde solo tú puedas acceder.</>}</p>
 
             <section className="backup-step" aria-labelledby="backup-export-title">
-              <div><h3 id="backup-export-title">1. Exportar este espacio</h3><p>Se crea un JSON versionado con conteos y checksums SHA-256. No se envía por internet.</p></div>
+              <div><h3 id="backup-export-title">{demoMode ? "Exportar esta demostración" : "1. Exportar este espacio"}</h3><p>Se crea un JSON versionado con conteos y checksums SHA-256. No se envía por internet.</p></div>
               <button className="secondary-button" type="button" disabled={backupBusy} onClick={() => void downloadBackup()}>{backupBusy ? "Preparando…" : `Descargar copia de “${space.name}”`}</button>
             </section>
 
-            <section className="backup-step restore-step" aria-labelledby="backup-restore-title">
+            {!demoMode && <section className="backup-step restore-step" aria-labelledby="backup-restore-title">
               <div><h3 id="backup-restore-title">2. Restaurar manualmente</h3><p>Primero validamos el archivo completo. Nada se escribe durante esta revisión.</p></div>
               <label className="backup-file" htmlFor="backup-file">Elegir archivo JSON de respaldo
                 <input ref={backupFileRef} id="backup-file" type="file" accept="application/json,.json" disabled={backupBusy || backupSucceeded} onChange={(event) => void selectBackupFile(event)} />
@@ -1123,10 +1364,11 @@ export function Workbench() {
               )}
               {backupError && <p className="backup-error" role="alert">{backupError}</p>}
               <p className="sr-only" role="status" aria-atomic="true">{backupAnnouncement}</p>
-            </section>
+            </section>}
+            {demoMode && <p className="sr-only" role="status" aria-atomic="true">{backupAnnouncement}</p>}
 
             <footer className="backup-actions">
-              <button className="secondary-button" type="button" disabled={backupBusy} onClick={closeBackup}>{backupSucceeded ? "Cerrar" : "Volver sin restaurar"}</button>
+              <button className="secondary-button" type="button" disabled={backupBusy} onClick={closeBackup}>{demoMode ? "Volver al recorrido" : backupSucceeded ? "Cerrar" : "Volver sin restaurar"}</button>
               {backupCandidate && !backupSucceeded && <button className="primary-button" type="button" disabled={backupBusy || backupTargetEmpty !== true || !backupConfirmed} onClick={() => void restoreBackup()}>{backupBusy ? "Restaurando en una transacción…" : `Restaurar “${backupCandidate.preview.spaceName}” sin mezclar historial`}</button>}
             </footer>
           </section>

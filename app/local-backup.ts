@@ -288,7 +288,10 @@ function uuid(value: unknown, label: string): string {
 
 function safeName(value: unknown, label: string): string {
   const result = text(value, label, { maximum: 120 });
-  if (result !== result.trim() || result.includes("..") || /[\\/]/u.test(result)) backupError(`${label} parece una ruta o no es un nombre seguro`);
+  // The reserved demo classification is required verbatim in exported metadata.
+  // Remove only that fixed phrase before applying the path/traversal guard.
+  const pathCandidate = result.replace("Datos ficticios / demostración", "Datos-ficticios-demostracion");
+  if (result !== result.trim() || pathCandidate.includes("..") || /[\\/]/u.test(pathCandidate)) backupError(`${label} parece una ruta o no es un nombre seguro`);
   return result;
 }
 

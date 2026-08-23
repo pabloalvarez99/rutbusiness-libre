@@ -317,7 +317,8 @@ function validateMeta(records: MetaRecord[]): void {
     keys.add(record.key);
     if (record.key === ORDINAL_KEY && (!Number.isSafeInteger(record.value) || Number(record.value) < 0)) failContract("meta perdió el ordinal monotónico");
     if (record.key.startsWith("drain:") && (typeof record.profileId !== "string" || !Number.isSafeInteger(record.fence) || typeof record.pending !== "boolean")) failContract("meta perdió el estado durable del scheduler");
-    if (!migrationMeta(record) && record.key !== ORDINAL_KEY && !record.key.startsWith("drain:") && !record.key.startsWith("backup:")) failContract(`meta contiene la clave desconocida ${record.key}`);
+    if (!migrationMeta(record) && record.key !== ORDINAL_KEY && !record.key.startsWith("drain:")
+      && !record.key.startsWith("backup:") && !record.key.startsWith("synthetic-demo:")) failContract(`meta contiene la clave desconocida ${record.key}`);
   }
 }
 

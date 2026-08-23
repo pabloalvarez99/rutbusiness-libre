@@ -16,6 +16,14 @@
 6. El navegador valida versión, `space_id`, clave y la tupla económica completa (`kind`, `amount`, `payment_method`) tanto en evento como en recibo. En una transacción guarda ambos, confirma y elimina el item. ACKs duplicados son idempotentes; un error tardío solo marca si el comando sigue en outbox y nunca degrada una confirmación.
 7. `POST /api/v1/spaces/{space_id}/reconciliation` valida estructura, orden creciente, duplicados y consistencia económica antes de comparar secuencia, asignación, tipo, monto y medio de pago por espacio. El cliente valida además `status`, faltantes y desconocidos. Responde `in_sync` o `diverged`; es de solo lectura y no descarga, fusiona ni sobrescribe actividad financiera.
 
+## Demostración sintética opcional
+
+`app/synthetic-demo.ts` reserva un único UUID de espacio/perfil y un seed fijo, rotulado **Datos ficticios / demostración**. Solo se instala por la entrada secundaria del estado vacío; los espacios normales siguen siendo la ruta principal. Usa la revisión CLP/medio de pago y la outbox append-only existentes, pero `app/workbench.tsx` excluye defensivamente ese scope de todo drain, conciliación y fetch. El perfil demo, su agente/grant/presupuesto, conversación, productos, fechas, recibos y comandos no se reutilizan en otro scope.
+
+Install/resume y reset son transacciones exactas de `app/local-store.ts`. Un registro lifecycle con generación cerca las pestañas: reset elimina solo agentes, memoria, actividades y outbox del UUID reservado; una escritura stale posterior falla, y un reset stale no puede borrar una sesión nueva. El tombstone no es una ruta genérica de borrado. Export usa el transporte PWA existente con el perfil demo y el nombre de espacio rotulado; restore de ese archivo no se ofrece como espacio real. Fiado, correcciones, impuestos/SII, custodia y gobernanza quedan fuera; no se inventa el comando público compensatorio que aún falta.
+
+El guion de investigación sin telemetría ni datos personales está en [`synthetic-evaluation.md`](synthetic-evaluation.md).
+
 ## Loop humano de fase 3: Control de agentes
 
 1. Agent Studio opera sobre una asignación elegida en el espacio activo. Crear y editar usan un UUID estable generado por el cliente; nombre, capacidades y dos presupuestos enteros se muestran antes de confirmar.

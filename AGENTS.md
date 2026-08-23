@@ -8,6 +8,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - PostgreSQL is an opt-in v2 storage foundation, not an API backend. Its roles, migration/rollback contract, and mandatory containerized RLS gate are in `docs/postgresql.md`; `cargo test --workspace` alone proves only SQLite conformance.
 - PWA IndexedDB and SQL v2 use distinct, non-interchangeable local backup transports under the shared logical rules in `docs/backup-restore.md`; neither covers the server v1 JSON snapshot.
 - Seed replay, bounded local/full tiers, PostgreSQL non-skip rules, and performance report envelopes are authoritative in `docs/conformance.md`; full evidence requires `npm run conformance:full`.
+- The optional synthetic walkthrough owns one reserved browser-local scope in `app/synthetic-demo.ts`; its no-network, generation-fenced exact reset, export-only label, and unsupported-domain limits are authoritative in `docs/architecture.md` and `docs/backup-restore.md`.
 
 ## Maintaining this file
 

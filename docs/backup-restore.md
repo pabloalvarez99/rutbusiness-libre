@@ -17,6 +17,8 @@ Restore lee y valida el archivo entero antes de escribir: forma/versiones/scope,
 
 Un error de archivo o de escritura deja los hechos previos intactos y se informa en español. Para repetir un restore, usar otro perfil/navegador local vacío; borrar datos existentes no forma parte de este flujo.
 
+La demostración sintética reutiliza solo el **export** por espacio. Su `space.name` y la UI contienen literalmente `Datos ficticios / demostración`, su `profile_id` es el perfil reservado y el bundle incluye únicamente actividad, agente, memoria y outbox de ese UUID. El reader permite la barra solo dentro de esa frase fija y mantiene el rechazo de cualquier otra barra, `..` o nombre tipo ruta. La UI demo no ofrece restore: su operación reversible soportada es el reset transaccional exacto del scope demo, no borrar un perfil ni mezclarlo con un espacio real.
+
 ## Compatibilidad PWA y fixtures golden
 
 La matriz es cerrada y vive en `LOCAL_BACKUP_COMPATIBILITY`:

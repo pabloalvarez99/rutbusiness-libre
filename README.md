@@ -22,7 +22,8 @@ Fases 1, 2 y 3 ejecutables, más contratos y persistencia opt-in de fase 4 (sin 
 - un port económico v2 con adapters conformes SQLite/PostgreSQL, migraciones append-only, ACK/feed atómicos y PostgreSQL con roles mínimos más `FORCE RLS` por espacio y asignación. Es una biblioteca opt-in: la PWA y `/api/v1` continúan usando el comportamiento local anterior;
 - export local determinista del corpus SQL v2 y restore transaccional ensayado a SQLite/PostgreSQL vacíos, con CLI sin overwrite y bundle digest-bound;
 - evolución browser-local explícita v1→v2→v3 bajo un único owner: preflight del contrato viejo, SHA-256/conteos, journal prepared/committed, transacción IndexedDB, retry acotado, fencing de pestañas y rechazo seguro de downgrade; el service worker espera readiness durable y activación/reload manual;
-- **Respaldo local** secundario en la PWA: writer v2, reader v1/v2 con adapters y goldens, export manual del espacio activo y restore guardado solo en un perfil local vacío, con validación previa, preview, transacción IndexedDB y prueba de digest. No incluye custodia, upload, agenda, réplica ni cifrado.
+- **Respaldo local** secundario en la PWA: writer v2, reader v1/v2 con adapters y goldens, export manual del espacio activo y restore guardado solo en un perfil local vacío, con validación previa, preview, transacción IndexedDB y prueba de digest. No incluye custodia, upload, agenda, réplica ni cifrado;
+- recorrido sintético opcional desde el estado vacío, siempre marcado **Datos ficticios / demostración**, con seed determinista aislado, venta revisada/recibo append-only, propuesta acotada, export local rotulado, salida/reanudación y reset cercado por generación. Nunca entra al drain de red ni sustituye el uso normal.
 
 La confirmación remota de `/api/v1` significa que la API local persistió el evento en su archivo; no significa backup cloud. `RUTBUSINESS_DATA_FILE`, el bundle SQL v2 y el JSON de la PWA son transportes distintos y no se importan entre sí. El JSON PWA cubre los hechos browser-locales allowlisted del espacio; no cubre el archivo del servidor. El proceso v1 puede reiniciarse conservando idempotencia si vuelve a usar su mismo archivo. Estas copias manuales locales no son backup continuo, disaster recovery ni archivo legal/tributario, y no están cifradas.
 
@@ -67,6 +68,7 @@ npm run conformance:full
 
 - Fallas reproducibles, concurrencia, tiers y reporte de escala: [`docs/conformance.md`](docs/conformance.md).
 - Operación, formato, compatibilidad y recuperación/rollback sin borrado de upgrades y export/restore: [`docs/backup-restore.md`](docs/backup-restore.md).
+- Guion/checklist de evaluación sintética sin telemetría ni datos personales: [`docs/synthetic-evaluation.md`](docs/synthetic-evaluation.md).
 - Activación, roles, migración, límites, prueba y rollback PostgreSQL: [`docs/postgresql.md`](docs/postgresql.md).
 
 ## Desplegar la web en Vercel

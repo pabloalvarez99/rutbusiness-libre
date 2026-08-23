@@ -30,7 +30,11 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
   assert.match(workbench, /authorName: proposalAgent\.name/);
   assert.match(workbench, /No se cambió de espacio ni de agente/);
-  assert.match(workbench, />Respaldo local<small>Exportar o restaurar manualmente/);
+  assert.match(workbench, />Respaldo local<small>\{demoMode \? "Exportar datos ficticios" : "Exportar o restaurar manualmente"\}/);
+  assert.match(workbench, /Explorar con datos ficticios/);
+  assert.match(workbench, /Salir de la demostración/);
+  assert.match(workbench, /Confirmo que quiero borrar solo los datos ficticios/);
+  assert.match(workbench, /evento compensatorio nuevo, nunca una mutación/);
   assert.match(workbench, /className="backup-dialog" role="dialog" aria-modal="true"/);
   assert.match(workbench, /No está cifrado/);
   assert.match(workbench, /Confirmo el restore en este perfil vacío/);
