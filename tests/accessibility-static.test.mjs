@@ -23,12 +23,17 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /aria-expanded=\{menuOpen\}/);
   assert.match(workbench, /aria-controls="mobile-navigation"/);
   assert.match(workbench, /role=\{menuOpen \? "dialog" : "navigation"\}/);
-  assert.match(workbench, /inert=\{menuOpen \|\| studioOpen \? true : undefined\}/);
+  assert.match(workbench, /inert=\{menuOpen \|\| studioOpen \|\| backupOpen \? true : undefined\}/);
   assert.match(workbench, /aria-current=\{current \? "page"/);
   assert.match(workbench, /aria-current=\{current \? "true"/);
   assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
   assert.match(workbench, /authorName: proposalAgent\.name/);
   assert.match(workbench, /No se cambió de espacio ni de agente/);
+  assert.match(workbench, />Respaldo local<small>Exportar o restaurar manualmente/);
+  assert.match(workbench, /className="backup-dialog" role="dialog" aria-modal="true"/);
+  assert.match(workbench, /No está cifrado/);
+  assert.match(workbench, /Confirmo el restore en este perfil vacío/);
+  assert.match(workbench, /sin mezclar historial/);
 
   assert.match(workbench, /<form className="proposal" aria-labelledby="proposal-title"/);
   assert.match(workbench, /aria-invalid=\{Boolean\(draftErrors\.description\)\}/);
@@ -52,6 +57,9 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
   assert.match(css, /\.send-button, \.icon-button \{ width: 48px; height: 48px/);
+  assert.match(css, /\.backup-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
+  assert.match(css, /\.backup-file input \{ width: 100%; min-height: 48px/);
+  assert.match(css, /\.restore-confirm \{ min-height: 58px/);
   assert.doesNotMatch(css, /html \{[^}]*min-width: 320px/s);
 });
 

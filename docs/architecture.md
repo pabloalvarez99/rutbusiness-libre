@@ -37,7 +37,13 @@ Esta fase no ejecuta un modelo ni herramientas generales: el agente propone en l
 
 Comando, incremento de presupuesto, evento, recibo, ACK durable y fila de feed se confirman juntos. La secuencia se bloquea e incrementa por espacio; el cursor usa esa secuencia, no tiempo ni UUID. Replays concurrentes se serializan por scope+clave y devuelven el ACK original si el digest coincide; otro digest falla. Eventos, recibos, ACKs y feed rechazan update/delete. `compensates_event_id` reserva la relación append-only, pero ningún wire command público de corrección/reversa se inventa en este slice. ACKs de consumidor apuntan por FK a una fila existente y solo avanzan.
 
-No se registran rutas `/api/v2`. No hay autenticación, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. El export/restore implementado opera solo sobre este storage SQL v2 opt-in; no importa IndexedDB ni el snapshot JSON v1. Operación en `docs/backup-restore.md` y `docs/postgresql.md`.
+No se registran rutas `/api/v2`. No hay autenticación, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. Operación de los transportes locales en `docs/backup-restore.md` y `docs/postgresql.md`.
+
+## Respaldo local de la PWA
+
+`app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v1`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales.
+
+El reader valida todo y el scope antes de mutar. Restore exige un perfil lógico vacío y publica state+outbox+ordinal en una sola transacción IndexedDB (un envelope en fallback); no existe overwrite/merge. Luego relee por el mismo adapter y exige el digest lógico fuente. Esta operación manual y offline no cubre `RUTBUSINESS_DATA_FILE`, SQL, cifrado, cloud, agenda ni DR. El transporte no es byte-idéntico al bundle SQL porque sus dominios v1/v2 difieren; comparten las invariantes lógicas de scope, canonicalización, integridad y destino vacío.
 
 ## Export/restore local del corpus SQL v2
 
@@ -56,7 +62,7 @@ Escritores/lectores concurrentes representan colas de pestañas en varios agente
 ## Capas actuales
 
 - **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
-- **Runtime local:** `app/local-store.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
+- **Runtime local:** `app/local-store.ts`, adapter cerrado `app/local-backup.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
 - **Contratos:** `contracts/`, dueño de formas wire v2 y conformidad cross-runtime; no es un endpoint.
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.

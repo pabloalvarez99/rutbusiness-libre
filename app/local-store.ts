@@ -70,6 +70,16 @@ type FallbackEnvelope<T> = {
   coordinators: Record<string, DrainCoordinator>;
 };
 
+/** Allowlisted durable facts used by the browser backup transport. */
+export type LocalRecoverySnapshot<T> = {
+  state: T;
+  outbox: OutboxItem[];
+  nextEnqueueOrdinal: number;
+};
+
+/** Test-only interruption seam; production callers never install it. */
+export type LocalRestoreOptions = { conformanceFault?: "before_commit" };
+
 function hasIndexedDb(): boolean {
   return typeof window !== "undefined" && "indexedDB" in window;
 }
@@ -274,6 +284,120 @@ export async function loadLocalState<T>(): Promise<T | null> {
   } finally {
     database.close();
   }
+}
+
+/**
+ * Reads state, FIFO commands, and the monotonic ordinal from one storage
+ * transaction. Drain owners/leases are deliberately transient and excluded.
+ */
+export async function readLocalRecoverySnapshot<T extends DurableState>(emptyState: T): Promise<LocalRecoverySnapshot<T>> {
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      let next = fallback.nextEnqueueOrdinal;
+      for (const item of fallback.outbox.filter((candidate) => !Number.isSafeInteger(candidate.enqueueOrdinal)).sort((left, right) => left.queuedAt.localeCompare(right.queuedAt))) {
+        next += 1;
+        item.enqueueOrdinal = next;
+      }
+      if (next !== fallback.nextEnqueueOrdinal) writeFallback({ ...fallback, nextEnqueueOrdinal: next });
+      return { state: fallback.state ?? emptyState, outbox: orderedOutbox(fallback.outbox), nextEnqueueOrdinal: next };
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+    const stateStore = transaction.objectStore(STATE_STORE);
+    const [stored, items, counter] = await Promise.all([
+      requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+      normalizeIndexedOutbox(transaction),
+      requestValue(transaction.objectStore(META_STORE).get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+    ]);
+    await transactionDone(transaction);
+    const next = Math.max(counter?.value ?? 0, ...items.map((item) => Number(item.enqueueOrdinal ?? 0)));
+    return { state: stored?.value ?? emptyState, outbox: orderedOutbox(items), nextEnqueueOrdinal: next };
+  } finally {
+    database.close();
+  }
+}
+
+/** Empty means no domain state, command, or used FIFO ordinal; leases do not count. */
+export async function isLocalRecoveryTargetEmpty(): Promise<boolean> {
+  if (!hasIndexedDb()) {
+    return withFallbackLock(() => {
+      const fallback = readFallback<DurableState>();
+      return fallback.state === null && fallback.outbox.length === 0 && fallback.nextEnqueueOrdinal === 0;
+    });
+  }
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readonly");
+    const [state, outboxCount, counter] = await Promise.all([
+      requestValue(transaction.objectStore(STATE_STORE).get("current") as IDBRequest<StoredState<DurableState> | undefined>),
+      requestValue(transaction.objectStore(OUTBOX_STORE).count()),
+      requestValue(transaction.objectStore(META_STORE).get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+    ]);
+    return !state && outboxCount === 0 && (counter?.value ?? 0) === 0;
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Restores only into a logically empty profile. IndexedDB publishes state,
+ * outbox, and FIFO metadata in one strict transaction; localStorage publishes
+ * one envelope. Any pre-commit failure leaves the prior bytes/logical facts.
+ */
+export async function restoreLocalRecoverySnapshot<T extends DurableState>(
+  snapshot: LocalRecoverySnapshot<T>,
+  options: LocalRestoreOptions = {},
+): Promise<void> {
+  if (!Number.isSafeInteger(snapshot.nextEnqueueOrdinal) || snapshot.nextEnqueueOrdinal < 0) {
+    throw new Error("La secuencia local del respaldo no es segura");
+  }
+  if (!hasIndexedDb()) {
+    await withFallbackLock(() => {
+      const fallback = readFallback<T>();
+      if (fallback.state !== null || fallback.outbox.length > 0 || fallback.nextEnqueueOrdinal !== 0) {
+        throw new Error("Este perfil local ya contiene datos. El restore solo funciona en un perfil nuevo y vacío; no mezcla ni reemplaza historial.");
+      }
+      if (options.conformanceFault === "before_commit") throw new Error("Interrupción de prueba antes del commit local");
+      writeFallback({ state: snapshot.state, outbox: snapshot.outbox, nextEnqueueOrdinal: snapshot.nextEnqueueOrdinal, coordinators: {} });
+    });
+    announceLocalChange("state");
+    return;
+  }
+
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([STATE_STORE, OUTBOX_STORE, META_STORE], "readwrite", { durability: "strict" });
+    const done = transactionDone(transaction);
+    try {
+      const stateStore = transaction.objectStore(STATE_STORE);
+      const outboxStore = transaction.objectStore(OUTBOX_STORE);
+      const metaStore = transaction.objectStore(META_STORE);
+      const [stored, outboxCount, counter] = await Promise.all([
+        requestValue(stateStore.get("current") as IDBRequest<StoredState<T> | undefined>),
+        requestValue(outboxStore.count()),
+        requestValue(metaStore.get(ORDINAL_KEY) as IDBRequest<CounterRecord | undefined>),
+      ]);
+      if (stored || outboxCount > 0 || (counter?.value ?? 0) > 0) {
+        throw new Error("Este perfil local ya contiene datos. El restore solo funciona en un perfil nuevo y vacío; no mezcla ni reemplaza historial.");
+      }
+      stateStore.put({ key: "current", value: snapshot.state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
+      for (const item of snapshot.outbox) outboxStore.put(item);
+      metaStore.clear();
+      if (snapshot.nextEnqueueOrdinal > 0) metaStore.put({ key: ORDINAL_KEY, value: snapshot.nextEnqueueOrdinal } satisfies CounterRecord);
+      if (options.conformanceFault === "before_commit") throw new Error("Interrupción de prueba antes del commit local");
+      await done;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* The transaction may already have aborted. */ }
+      await done.catch(() => undefined);
+      throw error;
+    }
+  } finally {
+    database.close();
+  }
+  announceLocalChange("state");
 }
 
 /** Saves UI state without requeuing commands and never demotes terminal activity. */

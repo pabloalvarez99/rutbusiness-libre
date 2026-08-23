@@ -1,10 +1,25 @@
-# Exportación local y ensayo de restore v2
+# Exportación local y restore guardado
 
-Esta es una fundación operativa **local** para el storage SQL v2 opt-in. Exporta un espacio a un archivo, valida el archivo completo y lo restaura en un destino vacío. No conecta la PWA ni `/api/v1` al storage v2 y no cubre su snapshot JSON/IndexedDB. Tampoco es backup continuo, réplica, disaster recovery, archivo tributario/legal, cifrado, firma ni custodia cloud.
+Hay dos adaptadores locales con el mismo contrato lógico estricto —scope cerrado, dinero canónico, conteos, SHA-256, validación completa y destino vacío— pero transportes honestamente distintos:
 
-## Contrato de bundle
+- la PWA exporta su estado browser-local como `rutbusiness.pwa-local-backup.v1` desde **Respaldo local**;
+- el storage SQL v2 opt-in usa `rutbusiness.backup-bundle.v2` y el CLI de este documento.
 
-El único formato es `rutbusiness.backup-bundle.v2`, serializado como JSON UTF-8 determinista y normalmente nombrado `*.rbbundle`. Su manifest cerrado `rutbusiness.export-manifest.v2` fija:
+No son byte-idénticos ni importables entre sí: la PWA conserva conversaciones, propuestas revisadas, outbox y estado ACK v1 que no existen en el corpus SQL v2; SQL conserva historia/grants/feed v2 que la PWA no inventa. Ninguno es backup continuo, réplica, disaster recovery, archivo tributario/legal, cifrado, firma ni custodia cloud.
+
+## PWA: exportación y restore manual
+
+La única entrada secundaria **Respaldo local** vive junto a espacios/agentes, no en un dashboard. Exporta el espacio activo a JSON determinista con campos cerrados, versión/canonicalización/esquema, CLP decimal-string, orden local/FIFO explícito, conteos, SHA-256 por sección, digest lógico y checksum de todo el archivo. Incluye actividades y propuestas confirmadas, medio de pago, recibos/ACK/rechazos, idempotencia/outbox y ordinal, asignaciones/políticas/cambios de control, presupuestos y memoria local del espacio. Solo usa esos campos de dominio: excluye leases de sync, caches, estado de modal/composer, sesiones, credenciales y secretos de aplicación.
+
+El navegador crea primero un `Blob` completo y descarga un nombre seguro `rutbusiness-<espacio>-<fecha>.respaldo-local.json`. El archivo contiene datos privados del negocio y **no está cifrado**. No se sube, agenda ni custodia.
+
+Restore lee y valida el archivo entero antes de escribir: forma/versiones/scope, nombres sin traversal, IDs únicos, dinero/medios/revisiones, ACK/secuencias/FIFO, idempotencia ligada al payload, conteos y todos los digests. Muestra espacio, fecha, versión, conteos y checksum; luego exige confirmar que no combina historial. La transacción IndexedDB (o el único envelope fallback) solo publica estado+outbox+ordinal si el perfil local está genuinamente vacío. Un perfil ocupado siempre falla: no hay overwrite ni merge. Tras commit relee el adapter y compara el digest lógico con la fuente. Todo funciona sin red.
+
+Un error de archivo o de escritura deja los hechos previos intactos y se informa en español. Para repetir un restore, usar otro perfil/navegador local vacío; borrar datos existentes no forma parte de este flujo.
+
+## SQL v2: contrato de bundle
+
+El único formato SQL es `rutbusiness.backup-bundle.v2`, serializado como JSON UTF-8 determinista y normalmente nombrado `*.rbbundle`. Su manifest cerrado `rutbusiness.export-manifest.v2` fija:
 
 - canonicalización y versión de contrato `rutbusiness.command.v2`;
 - esquema lógico `rutbusiness.persistence.v1`;

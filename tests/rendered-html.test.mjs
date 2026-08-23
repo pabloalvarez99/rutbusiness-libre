@@ -44,6 +44,9 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.match(workbench, /Confirma el alcance/);
   assert.match(workbench, /Rust comprueba permisos y límites/);
   assert.match(workbench, /Guardado localmente · aplicación en cola/);
+  assert.match(workbench, /Respaldo local/);
+  assert.match(workbench, /No está cifrado/);
+  assert.match(workbench, /No es respaldo automático, nube ni sincronización/);
   assert.doesNotMatch(workbench, /pendiente de respaldo|se respaldará|datos respaldados/i);
   await assert.rejects(access(new URL("../app/_sites-preview", import.meta.url)));
 });
