@@ -80,11 +80,12 @@ test("offers a locally hosted suggestion the person still has to confirm", async
 });
 
 test("ships a scoped PWA and no disposable starter", async () => {
-  const [manifest, serviceWorker, packageJson, workbench] = await Promise.all([
+  const [manifest, serviceWorker, packageJson, workbench, backupView] = await Promise.all([
     readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"),
     readFile(new URL("../public/sw.js", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
     readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/local-backup-view.ts", import.meta.url), "utf8"),
   ]);
   assert.equal(JSON.parse(manifest).lang, "es-CL");
   assert.match(serviceWorker, /request\.method !== "GET"/);
@@ -99,9 +100,13 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.match(workbench, /studioConfirmCopy\(studioDraft, space\.name\)/);
   assert.match(workbench, /studioIntro\(studioDraft\)/);
   assert.match(workbench, /Guardado localmente · aplicación en cola/);
-  assert.match(workbench, /Respaldo local/);
-  assert.match(workbench, /No está cifrado/);
-  assert.match(workbench, /No es respaldo automático, nube ni sincronización/);
+  assert.match(workbench, /BACKUP_NAV_LABEL/);
+  assert.match(workbench, /describeBackupFailure/);
+  assert.match(backupView, /Respaldo local/);
+  assert.match(backupView, /No está cifrado/);
+  assert.match(backupView, /archivo de este espacio/i);
+  assert.match(backupView, /No es una copia en la nube ni un respaldo automático/);
+  assert.doesNotMatch(backupView, /disaster recovery|archivo legal/i);
   assert.doesNotMatch(workbench, /pendiente de respaldo|se respaldará|datos respaldados/i);
   await assert.rejects(access(new URL("../app/_sites-preview", import.meta.url)));
 });

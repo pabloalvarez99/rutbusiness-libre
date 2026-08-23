@@ -31,6 +31,48 @@ import {
   validateLocalBackup,
 } from "./local-backup";
 import type { ValidatedLocalBackup } from "./local-backup";
+import {
+  BACKUP_BLOCKED,
+  BACKUP_CLOSE_LABEL,
+  BACKUP_CONFIRM,
+  BACKUP_EXPORT_BUSY,
+  BACKUP_EXPORT_HINT,
+  BACKUP_EXPORT_NOTICE_DEMO,
+  BACKUP_EXPORT_TITLE,
+  BACKUP_EXPORT_TITLE_DEMO,
+  BACKUP_FILE_LABEL,
+  BACKUP_INTRO,
+  BACKUP_INTRO_DEMO,
+  BACKUP_NAV_HINT,
+  BACKUP_NAV_HINT_DEMO,
+  BACKUP_NAV_LABEL,
+  BACKUP_PREVIEW_TITLE,
+  BACKUP_PRIVATE,
+  BACKUP_PRIVATE_DEMO,
+  BACKUP_PRIVATE_DEMO_LEAD,
+  BACKUP_PRIVATE_LEAD,
+  BACKUP_RESTORE_BUSY,
+  BACKUP_RESTORE_HINT,
+  BACKUP_RESTORE_NOTICE,
+  BACKUP_RESTORE_TITLE,
+  BACKUP_SUCCESS,
+  backupCanRestore,
+  backupCloseAction,
+  backupExportAction,
+  backupExportAnnouncement,
+  backupExportFailedAnnouncement,
+  backupEyebrow,
+  backupPreviewAnnouncement,
+  backupPreviewLines,
+  backupRejectedAnnouncement,
+  backupRestoreAction,
+  backupRestoreBusyAnnouncement,
+  backupRestoreDoneAnnouncement,
+  backupRestoreFailedAnnouncement,
+  backupTitle,
+  backupValidatingAnnouncement,
+  describeBackupFailure,
+} from "./local-backup-view";
 import { formatClp, inferFinancialReview, intentLabels as labels, parseClpInput, paymentLabels } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
 import {
@@ -1045,15 +1087,14 @@ export function Workbench() {
       if (demoMode && syntheticDemo) {
         const stored = await markSyntheticDemoBackupExported<PersistedState>(syntheticDemo.generation);
         applyStoredState(stored);
-        setNotice("Respaldo local de demostración exportado sin usar la red.");
-        setBackupAnnouncement(`Exportación local lista: ${SYNTHETIC_DEMO_LABEL}. El archivo quedó marcado como demostración.`);
+        setNotice(BACKUP_EXPORT_NOTICE_DEMO);
+        setBackupAnnouncement(backupExportAnnouncement(space.name, SYNTHETIC_DEMO_LABEL));
       } else {
-        setBackupAnnouncement(`Exportación local lista para “${space.name}”. Guarda el archivo en un lugar privado.`);
+        setBackupAnnouncement(backupExportAnnouncement(space.name, null));
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo crear el archivo";
-      setBackupError(`${message}. No se descargó ningún archivo; tus datos locales no cambiaron.`);
-      setBackupAnnouncement("No se pudo completar la exportación local.");
+      setBackupError(describeBackupFailure(error, "export"));
+      setBackupAnnouncement(backupExportFailedAnnouncement());
     } finally {
       setBackupBusy(false);
     }
@@ -1068,7 +1109,7 @@ export function Workbench() {
     setBackupTargetEmpty(null);
     if (!file) return;
     setBackupBusy(true);
-    setBackupAnnouncement("Validando el archivo completo…");
+    setBackupAnnouncement(backupValidatingAnnouncement());
     try {
       const contents = await file.text();
       const [validated, empty] = await Promise.all([
@@ -1077,25 +1118,22 @@ export function Workbench() {
       ]);
       setBackupCandidate(validated);
       setBackupTargetEmpty(empty);
-      setBackupAnnouncement(empty
-        ? `Archivo válido para “${validated.preview.spaceName}”. Revisa el resumen antes de confirmar.`
-        : "Archivo válido, pero este perfil ya contiene datos y no se puede restaurar ni combinar.");
+      setBackupAnnouncement(backupPreviewAnnouncement(validated.preview.spaceName, empty));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo validar el archivo";
-      setBackupError(`${message}. Elige el archivo original o crea un perfil local nuevo y vacío; no se escribió nada.`);
-      setBackupAnnouncement("Archivo rechazado. No se cambió ningún dato local.");
+      setBackupError(describeBackupFailure(error, "validate"));
+      setBackupAnnouncement(backupRejectedAnnouncement());
     } finally {
       setBackupBusy(false);
     }
   }
 
   async function restoreBackup() {
-    if (!backupCandidate || !backupConfirmed || backupTargetEmpty !== true || backupBusy) return;
+    if (!backupCandidate || !backupCanRestore({ targetEmpty: backupTargetEmpty, confirmed: backupConfirmed, succeeded: backupSucceeded, busy: backupBusy })) return;
     setBackupBusy(true);
     setBackupError(null);
-    setBackupAnnouncement("Restaurando todo en una sola transacción local…");
+    setBackupAnnouncement(backupRestoreBusyAnnouncement());
     try {
-      const digest = await restoreValidatedLocalBackup(backupCandidate, {
+      await restoreValidatedLocalBackup(backupCandidate, {
         activities: [], messages: initialMessages, agents: seedAgents, agentChanges: [],
       });
       const stored = await loadLocalState<PersistedState>();
@@ -1119,12 +1157,11 @@ export function Workbench() {
       setBackupSucceeded(true);
       setBackupConfirmed(false);
       setBackupTargetEmpty(false);
-      setNotice("Restore local completado y recargado. El digest lógico coincide con el archivo.");
-      setBackupAnnouncement(`Restore completo. Checksum lógico ${digest.slice(0, 12)} verificado; no se usó la red.`);
+      setNotice(BACKUP_RESTORE_NOTICE);
+      setBackupAnnouncement(backupRestoreDoneAnnouncement());
     } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo completar el restore";
-      setBackupError(`${message} Revisa que el perfil siga vacío y vuelve a elegir el archivo; no se mezcla ni reemplaza historial.`);
-      setBackupAnnouncement("El restore falló. No se publicó un estado parcial.");
+      setBackupError(describeBackupFailure(error, "restore"));
+      setBackupAnnouncement(backupRestoreFailedAnnouncement());
     } finally {
       setBackupBusy(false);
     }
@@ -1672,7 +1709,7 @@ export function Workbench() {
             <span aria-hidden="true">≡</span><span>Informes<small>{REPORT_NAV_HINT}</small></span>
           </button>
           <button className="side-item quiet backup-path" type="button" onClick={(event) => openBackup(event.currentTarget)}>
-            <span aria-hidden="true">⇩</span><span>Respaldo local<small>{demoMode ? "Exportar datos ficticios" : "Exportar o restaurar manualmente"}</small></span>
+            <span aria-hidden="true">⇩</span><span>{BACKUP_NAV_LABEL}<small>{demoMode ? BACKUP_NAV_HINT_DEMO : BACKUP_NAV_HINT}</small></span>
           </button>
         </div>
         <div className="connection"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{demoMode ? "Demostración sin red de datos" : online ? "Con internet" : "Trabajando sin internet"}<small>{demoMode ? SYNTHETIC_DEMO_LABEL : online ? `${pendingSync} en cola para subir` : `${pendingSync} en este dispositivo · se suben al volver internet`}</small></div>
@@ -2201,44 +2238,40 @@ export function Workbench() {
         <div className="backup-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeBackup(); }}>
           <section className="backup-dialog" role="dialog" aria-modal="true" aria-labelledby="backup-title" aria-describedby="backup-intro backup-private">
             <header className="backup-head">
-              <div><p className="eyebrow">Herramienta manual · {space.name}</p><h2 id="backup-title">{demoMode ? `Respaldo local · ${SYNTHETIC_DEMO_LABEL}` : "Respaldo local"}</h2></div>
-              <button ref={backupCloseRef} className="icon-button" type="button" disabled={backupBusy} aria-label="Cerrar Respaldo local" onClick={closeBackup}>×</button>
+              <div><p className="eyebrow">{backupEyebrow(space.name)}</p><h2 id="backup-title">{backupTitle(demoMode, SYNTHETIC_DEMO_LABEL)}</h2></div>
+              <button ref={backupCloseRef} className="icon-button" type="button" disabled={backupBusy} aria-label={BACKUP_CLOSE_LABEL} onClick={closeBackup}>×</button>
             </header>
-            <p className="backup-intro" id="backup-intro">{demoMode
-              ? "Descarga una copia local del recorrido. El JSON y su metadata dicen Datos ficticios / demostración; no se restaura como un espacio real."
-              : "Descarga una copia de este espacio o restaura una copia en un perfil local nuevo y vacío. No es respaldo automático, nube ni sincronización entre dispositivos."}</p>
+            <p className="backup-intro" id="backup-intro">{demoMode ? BACKUP_INTRO_DEMO : BACKUP_INTRO}</p>
             <p className="private-warning" id="backup-private">{demoMode
-              ? <><strong>{SYNTHETIC_DEMO_LABEL}.</strong> No contiene un negocio, dinero, personas ni credenciales reales. Aun así, el archivo queda solo bajo tu control local.</>
-              : <><strong>Archivo privado.</strong> Contiene información de tu negocio y conversaciones locales. No está cifrado: guárdalo donde solo tú puedas acceder.</>}</p>
+              ? <><strong>{BACKUP_PRIVATE_DEMO_LEAD}</strong> {BACKUP_PRIVATE_DEMO}</>
+              : <><strong>{BACKUP_PRIVATE_LEAD}</strong> {BACKUP_PRIVATE}</>}</p>
 
-            <section className="backup-step" aria-labelledby="backup-export-title">
-              <div><h3 id="backup-export-title">{demoMode ? "Exportar esta demostración" : "1. Exportar este espacio"}</h3><p>Se crea un JSON versionado con conteos y checksums SHA-256. No se envía por internet.</p></div>
-              <button className="secondary-button" type="button" disabled={backupBusy} onClick={() => void downloadBackup()}>{backupBusy ? "Preparando…" : `Descargar copia de “${space.name}”`}</button>
+            <section className="backup-step backup-export" aria-labelledby="backup-export-title">
+              <div><h3 id="backup-export-title">{demoMode ? BACKUP_EXPORT_TITLE_DEMO : BACKUP_EXPORT_TITLE}</h3><p>{BACKUP_EXPORT_HINT}</p></div>
+              <button className="primary-button" type="button" disabled={backupBusy} onClick={() => void downloadBackup()}>{backupBusy ? BACKUP_EXPORT_BUSY : backupExportAction(space.name)}</button>
             </section>
 
             {!demoMode && <section className="backup-step restore-step" aria-labelledby="backup-restore-title">
-              <div><h3 id="backup-restore-title">2. Restaurar manualmente</h3><p>Primero validamos el archivo completo. Nada se escribe durante esta revisión.</p></div>
-              <label className="backup-file" htmlFor="backup-file">Elegir archivo JSON de respaldo
+              <div><h3 id="backup-restore-title">{BACKUP_RESTORE_TITLE}</h3><p>{BACKUP_RESTORE_HINT}</p></div>
+              <label className="backup-file" htmlFor="backup-file">{BACKUP_FILE_LABEL}
                 <input ref={backupFileRef} id="backup-file" type="file" accept="application/json,.json" disabled={backupBusy || backupSucceeded} onChange={(event) => void selectBackupFile(event)} />
               </label>
 
               {backupCandidate && (
                 <section className="backup-preview" aria-labelledby="backup-preview-title">
-                  <h4 id="backup-preview-title">Vista previa validada</h4>
+                  <h4 id="backup-preview-title">{BACKUP_PREVIEW_TITLE}</h4>
                   <dl>
-                    <div><dt>Espacio</dt><dd>{backupCandidate.preview.spaceName}</dd></div>
-                    <div><dt>Fecha del archivo</dt><dd>{new Intl.DateTimeFormat("es-CL", { dateStyle: "medium", timeStyle: "short" }).format(new Date(backupCandidate.preview.createdAt))}</dd></div>
-                    <div><dt>Formato</dt><dd>{backupCandidate.preview.formatVersion}</dd></div>
-                    <div><dt>Checksum</dt><dd className="checksum-ok">Correcto · SHA-256 completo</dd></div>
-                    <div><dt>Contenido</dt><dd>{backupCandidate.preview.counts.activities} movimientos · {backupCandidate.preview.counts.agents} agentes · {backupCandidate.preview.counts.messages} mensajes · {backupCandidate.preview.counts.outbox} en cola</dd></div>
+                    {backupPreviewLines(backupCandidate.preview).map((line) => (
+                      <div key={line.label}><dt>{line.label}</dt><dd className={line.label === "Integridad" ? "checksum-ok" : undefined}>{line.value}</dd></div>
+                    ))}
                   </dl>
-                  {backupTargetEmpty === false && !backupSucceeded && <p className="backup-blocked">Este perfil ya contiene datos. Para proteger el historial, aquí no se puede sobrescribir ni combinar. Usa un perfil local nuevo y vacío.</p>}
+                  {backupTargetEmpty === false && !backupSucceeded && <p className="backup-blocked">{BACKUP_BLOCKED}</p>}
                   {backupTargetEmpty === true && !backupSucceeded && (
                     <label className="restore-confirm"><input type="checkbox" checked={backupConfirmed} onChange={(event) => setBackupConfirmed(event.target.checked)} />
-                      <span><strong>Confirmo el restore en este perfil vacío.</strong> Entiendo que esta acción solo publica el contenido del archivo; nunca reemplaza ni combina historial existente.</span>
+                      <span>{BACKUP_CONFIRM}</span>
                     </label>
                   )}
-                  {backupSucceeded && <p className="backup-success" role="status">Restore completo: el estado se recargó y su digest lógico coincide con la fuente.</p>}
+                  {backupSucceeded && <p className="backup-success" role="status">{BACKUP_SUCCESS}</p>}
                 </section>
               )}
               {backupError && <p className="backup-error" role="alert">{backupError}</p>}
@@ -2247,8 +2280,8 @@ export function Workbench() {
             {demoMode && <p className="sr-only" role="status" aria-atomic="true">{backupAnnouncement}</p>}
 
             <footer className="backup-actions">
-              <button className="secondary-button" type="button" disabled={backupBusy} onClick={closeBackup}>{demoMode ? "Volver al recorrido" : backupSucceeded ? "Cerrar" : "Volver sin restaurar"}</button>
-              {backupCandidate && !backupSucceeded && <button className="primary-button" type="button" disabled={backupBusy || backupTargetEmpty !== true || !backupConfirmed} onClick={() => void restoreBackup()}>{backupBusy ? "Restaurando en una transacción…" : `Restaurar “${backupCandidate.preview.spaceName}” sin mezclar historial`}</button>}
+              <button className="secondary-button" type="button" disabled={backupBusy} onClick={closeBackup}>{backupCloseAction(demoMode, backupSucceeded)}</button>
+              {backupCandidate && !backupSucceeded && backupTargetEmpty === true && <button className="primary-button" type="button" disabled={!backupCanRestore({ targetEmpty: backupTargetEmpty, confirmed: backupConfirmed, succeeded: backupSucceeded, busy: backupBusy })} onClick={() => void restoreBackup()}>{backupBusy ? BACKUP_RESTORE_BUSY : backupRestoreAction(backupCandidate.preview.spaceName)}</button>}
             </footer>
           </section>
         </div>

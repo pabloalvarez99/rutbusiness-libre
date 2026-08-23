@@ -253,13 +253,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-head h2 { margin: 2px 0 0; font: 500 32px var(--font-serif), serif; letter-spacing: -.035em; }
 .backup-intro { margin: 14px 0; color: #46514c; font-size: 14px; line-height: 1.55; }
 .private-warning { margin: 0; padding: 14px; border: 1px solid #b89b4e; border-radius: 12px; background: #fff9e9; color: #5f4517; font-size: 13px; line-height: 1.5; }
-.backup-step { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
+.backup-step { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); display: grid; gap: 12px; }
 .backup-step h3 { margin: 0; font-size: 16px; }
 .backup-step > div > p, .restore-step > div > p { margin: 5px 0 0; color: #46514c; font-size: 13px; line-height: 1.5; }
+.backup-export .primary-button, .backup-step .secondary-button { width: 100%; min-height: 52px; }
 .restore-step { grid-template-columns: 1fr; }
 .backup-file { color: #46514c; display: grid; gap: 7px; font-size: 13px; font-weight: 750; }
-.backup-file input { width: 100%; min-height: 48px; padding: 8px; border: 1px solid #9fa39d; border-radius: 10px; background: #faf9f5; font-size: 14px; }
-.backup-file input::file-selector-button { min-height: 36px; margin-right: 10px; padding: 0 12px; border: 1px solid #91aa9d; border-radius: 8px; background: var(--paper); color: var(--forest); font-weight: 800; }
+.backup-file input { width: 100%; min-height: 48px; padding: 8px; border: 1px solid #9fa39d; border-radius: 10px; background: #faf9f5; font-size: 16px; }
+.backup-file input::file-selector-button { min-height: 44px; margin-right: 10px; padding: 0 12px; border: 1px solid #91aa9d; border-radius: 8px; background: var(--paper); color: var(--forest); font-weight: 800; }
 .backup-preview { padding: 16px; border: 1px solid #a9c1b5; border-radius: 13px; background: #f5faf5; }
 .backup-preview h4 { margin: 0 0 11px; font-size: 15px; }
 .backup-preview dl { margin: 0; display: grid; gap: 8px; }
@@ -271,9 +272,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-blocked, .backup-error { border: 1px solid #d99b8c; background: #fff0ec; color: #7b2b20; }
 .backup-success { border: 1px solid #9fc7ac; background: #eaf6ed; color: #174d32; font-weight: 750; }
 .restore-confirm { min-height: 58px; margin-top: 14px; padding: 12px; border: 1px solid #7da18a; border-radius: 10px; background: white; display: flex; align-items: flex-start; gap: 11px; color: #34423c; font-size: 13px; line-height: 1.45; }
-.restore-confirm input { width: 24px; height: 24px; flex: 0 0 auto; margin: 0; accent-color: var(--forest); }
+.restore-confirm input { width: 44px; height: 44px; flex: 0 0 auto; margin: 0; accent-color: var(--forest); }
 .restore-confirm span { display: grid; gap: 3px; }
 .backup-actions { margin-top: 22px; display: flex; justify-content: flex-end; gap: 9px; }
+.backup-actions .primary-button, .backup-actions .secondary-button { min-height: 52px; }
 
 .report-backdrop { position: fixed; z-index: 65; inset: 0; padding: max(14px, 3vh) 14px; overflow-y: auto; background: rgb(12 27 21 / 62%); display: grid; place-items: start center; }
 .report-dialog { width: min(720px, 100%); padding: clamp(18px, 4vw, 34px); border-radius: 20px 20px 20px 6px; background: var(--paper); box-shadow: 0 28px 90px rgb(0 0 0 / 25%); overflow-wrap: anywhere; }
@@ -401,10 +403,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .studio-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr; }
   .backup-dialog { padding: 20px 16px; }
   .backup-head h2 { font-size: 28px; }
-  .backup-step { grid-template-columns: 1fr; }
-  .backup-step > .secondary-button { width: 100%; }
   .backup-preview dl > div { grid-template-columns: 1fr; gap: 2px; }
-  .backup-actions { display: grid; grid-template-columns: 1fr; }
+  .backup-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr; }
   .report-backdrop { padding-inline: 8px; }
   .report-dialog { padding-inline: 16px; }
   .report-totals dl { grid-template-columns: 1fr; }
@@ -457,6 +457,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .account-bar { border-bottom: 2px solid CanvasText; }
   .google-signin, .account-signout, .account-notice { border: 2px solid CanvasText; }
   .install-notice, .install-actions button { border: 2px solid CanvasText; }
+  .backup-dialog, .backup-file input, .backup-preview, .backup-blocked, .backup-error, .backup-success, .restore-confirm { border: 2px solid CanvasText; }
   .report-dialog, .report-filters input, .report-filters select, .report-demo-label, .report-loading, .report-error, .report-empty, .report-total, .ledger-pagination { border: 2px solid CanvasText; }
   .report-ledger-row, .report-provenance, .report-totals, .report-breakdown, .report-pending, .report-actions { border-color: CanvasText; }
   .correction-link { border-left-color: LinkText; }

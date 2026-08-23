@@ -126,35 +126,71 @@ test("local backup dialog exports and guarded-restores offline with keyboard, an
 
   await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
   await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
-  assert.match(await client.evaluate("document.querySelector('.backup-path').textContent"), /Respaldo local.*manualmente/su);
+  assert.match(await client.evaluate("document.querySelector('.backup-path').textContent"), /Respaldo local.*archivo de este espacio.*no de la nube/isu);
   await client.evaluate("document.querySelector('.backup-path').click(); true");
   await waitForBrowserValue(client, "document.activeElement.getAttribute('aria-label') === 'Cerrar Respaldo local'");
   assert.equal(await client.evaluate("document.querySelector('.conversation').inert && document.querySelector('.sidebar').inert"), true);
+  assert.match(await client.evaluate("document.querySelector('#backup-intro').textContent"), /archivo de este espacio.*nube/isu);
   assert.match(await client.evaluate("document.querySelector('#backup-private').textContent"), /información.*negocio.*No está cifrado/su);
   const tree = await client.send("Accessibility.getFullAXTree");
   assert.ok(tree.nodes.some((node) => !node.ignored && node.role?.value === "dialog" && node.name?.value === "Respaldo local"));
 
   await client.evaluate("[...document.querySelectorAll('.backup-step button')][0].click(); true");
   const downloaded = await waitForDownload(downloads);
-  await waitForBrowserValue(client, "document.querySelector('.backup-dialog .sr-only[role=status]').textContent.includes('Exportación local lista')");
+  await waitForBrowserValue(client, "document.querySelector('.backup-dialog .sr-only[role=status]').textContent.includes('lista en este dispositivo')");
 
+  const { writeFile } = await import("node:fs/promises");
+  const corrupt = join(downloads, "roto.respaldo-local.json");
+  await writeFile(corrupt, "{");
   const documentNode = await client.send("DOM.getDocument", { depth: -1 });
   const inputNode = await client.send("DOM.querySelector", { nodeId: documentNode.root.nodeId, selector: "#backup-file" });
+  await client.send("DOM.setFileInputFiles", { nodeId: inputNode.nodeId, files: [corrupt] });
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-error'))");
+  assert.match(await client.evaluate("document.querySelector('.backup-error').textContent"), /dañado o incompleto.*No se escribió nada/u);
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.backup-preview'))"), false);
+
   await client.send("DOM.setFileInputFiles", { nodeId: inputNode.nodeId, files: [downloaded] });
   await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-preview'))");
-  assert.match(await client.evaluate("document.querySelector('.backup-preview').textContent"), /Feria del sábado.*rutbusiness\.pwa-local-backup\.v2.*Checksum.*Correcto.*2 agentes/su);
+  assert.match(await client.evaluate("document.querySelector('.backup-preview').textContent"), /Feria del sábado.*completo y no fue alterado.*2 agentes/su);
+  assert.doesNotMatch(await client.evaluate("document.querySelector('.backup-preview').textContent"), /rutbusiness\.pwa-local-backup|SHA-256/u);
   assert.equal(await client.evaluate("document.querySelector('.backup-actions .primary-button').disabled"), true);
   assert.match(await client.evaluate("document.querySelector('.backup-dialog .sr-only[role=status]').textContent"), /Archivo válido.*Revisa el resumen/su);
+
+  for (const width of [320, 240]) {
+    await client.send("Emulation.setDeviceMetricsOverride", { width, height: 680, deviceScaleFactor: 1, mobile: true });
+    const previewReflow = await client.evaluate(`(() => {
+      const visible = (element) => { const style = getComputedStyle(element); const rect = element.getBoundingClientRect(); return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0; };
+      const controls = [...document.querySelectorAll('.backup-dialog button,.backup-dialog input')].filter(visible).map((element) => {
+        const rect = element.getBoundingClientRect(); return { width: rect.width, height: rect.height, clipped: rect.left < -1 || rect.right > innerWidth + 1 };
+      });
+      return { innerWidth, scrollWidth: document.documentElement.scrollWidth, clipped: controls.some((item) => item.clipped), small: controls.some((item) => item.width < 44 || item.height < 44) };
+    })()`);
+    assert.deepEqual(previewReflow, { innerWidth: width, scrollWidth: width, clipped: false, small: false });
+  }
 
   await client.evaluate(`(() => {
     const checkbox = document.querySelector('.restore-confirm input'); checkbox.click(); return checkbox.checked;
   })()`);
   await waitForBrowserValue(client, "document.querySelector('.backup-actions .primary-button').disabled === false");
-  assert.match(await client.evaluate("document.querySelector('.backup-actions .primary-button').textContent"), /sin mezclar historial/u);
+  assert.match(await client.evaluate("document.querySelector('.backup-actions .primary-button').textContent"), /perfil vacío/u);
   await client.evaluate("document.querySelector('.backup-actions .primary-button').click(); true");
   await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-success'))");
-  assert.match(await client.evaluate("document.querySelector('.backup-success').textContent"), /digest lógico coincide/u);
-  assert.match(await client.evaluate("document.querySelector('.backup-dialog .sr-only[role=status]').textContent"), /Restore completo.*no se usó la red/su);
+  assert.match(await client.evaluate("document.querySelector('.backup-success').textContent"), /no se pisó ningún historial/iu);
+  assert.match(await client.evaluate("document.querySelector('.backup-dialog .sr-only[role=status]').textContent"), /Copia lista en este perfil.*no se usó internet/isu);
+
+  await pressEscape(client);
+  await waitForBrowserValue(client, "!document.querySelector('.backup-dialog')");
+  await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
+  await client.evaluate("document.querySelector('.backup-path').click(); true");
+  await waitForBrowserValue(client, "document.activeElement.getAttribute('aria-label') === 'Cerrar Respaldo local'");
+  const occupiedDocument = await client.send("DOM.getDocument", { depth: -1 });
+  const occupiedInput = await client.send("DOM.querySelector", { nodeId: occupiedDocument.root.nodeId, selector: "#backup-file" });
+  await client.send("DOM.setFileInputFiles", { nodeId: occupiedInput.nodeId, files: [downloaded] });
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-blocked'))");
+  assert.match(await client.evaluate("document.querySelector('.backup-blocked').textContent"), /ya tiene datos.*perfil vacío/u);
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.backup-actions .primary-button'))"), false);
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.restore-confirm'))"), false);
 
   for (const width of [320, 240, 160]) {
     await client.send("Emulation.setDeviceMetricsOverride", { width, height: width === 160 ? 420 : 680, deviceScaleFactor: 1, mobile: true });

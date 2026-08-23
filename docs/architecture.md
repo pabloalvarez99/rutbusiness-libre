@@ -71,7 +71,7 @@ La aritmética usa decimal canónico+`BigInt`: ingreso=`sale+payment`, salida=`e
 
 ## Respaldo local de la PWA
 
-`app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v2`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales. El reader conserva un adapter explícito para v1/schema local v2; fixtures golden de ambas versiones viven en `fixtures/pwa-backup/`.
+`app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v2`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales. El reader conserva un adapter explícito para v1/schema local v2; fixtures golden de ambas versiones viven en `fixtures/pwa-backup/`. `app/local-backup-view.ts` es el dueño de la presentación: un archivo local de este espacio, no una copia en la nube; preview antes de escribir; fallos en español llano.
 
 El reader valida todo y el scope antes de mutar. Restore exige un perfil lógico vacío y publica state+outbox+ordinal en una sola transacción IndexedDB (un envelope en fallback); no existe overwrite/merge. Luego relee por el mismo adapter y exige el digest lógico fuente. Esta operación manual y offline no cubre `RUTBUSINESS_DATA_FILE`, SQL, cifrado, cloud, agenda ni DR. El transporte no es byte-idéntico al bundle SQL porque sus dominios v1/v2 difieren; comparten las invariantes lógicas de scope, canonicalización, integridad y destino vacío.
 
@@ -92,7 +92,7 @@ Escritores/lectores concurrentes representan colas de pestañas en varios agente
 ## Capas actuales
 
 - **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
-- **Runtime local:** owner único `app/local-migrations.ts`, operaciones coordinadas en `app/local-operation.ts`, `app/local-store.ts`, adapter cerrado `app/local-backup.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
+- **Runtime local:** owner único `app/local-migrations.ts`, operaciones coordinadas en `app/local-operation.ts`, `app/local-store.ts`, adapter cerrado `app/local-backup.ts`, presentación de Respaldo local en `app/local-backup-view.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
 - **Contratos:** `contracts/`, dueño de formas wire v2 y conformidad cross-runtime; no es un endpoint.
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
