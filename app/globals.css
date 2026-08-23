@@ -245,6 +245,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .control-status.error { background: #fff0ec; color: #8b3426; }
 .control-status.queued { background: #fff7e5; color: #795b20; }
 .studio-actions { margin-top: 22px; display: flex; justify-content: flex-end; gap: 9px; }
+.agent-studio, .backup-dialog, .report-dialog { max-height: calc(100dvh - 36px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 
 .backup-backdrop { position: fixed; z-index: 60; inset: 0; padding: max(18px, 4vh) 16px; overflow-y: auto; background: rgb(12 27 21 / 62%); display: grid; place-items: start center; }
 .backup-dialog { width: min(680px, 100%); padding: 26px; border-radius: 22px 22px 22px 7px; background: var(--paper); box-shadow: 0 28px 90px rgb(0 0 0 / 25%); overflow-wrap: anywhere; }
@@ -368,11 +369,31 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .account-bar + .shell .sidebar { top: auto; height: auto; max-height: min(52dvh, 440px); }
   .sidebar .sidebar-close { display: grid; }
   .backdrop { position: fixed; z-index: 20; inset: 0; background: rgb(12 27 21 / 48%); display: block; }
-  .conversation { height: 100dvh; }
-  .demo-bar { padding: 8px 10px; align-items: stretch; flex-direction: column; gap: 7px; }
+  .conversation {
+    height: 100dvh;
+    grid-template-areas: "thread" "nav" "compose";
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+  .conversation.demo-active {
+    grid-template-areas: "demo" "thread" "nav" "compose";
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .conversation.install-offer {
+    grid-template-areas: "install" "thread" "nav" "compose";
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .conversation.demo-active.install-offer {
+    grid-template-areas: "demo" "install" "thread" "nav" "compose";
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  }
+  .account-bar + .shell .conversation { height: calc(100dvh - var(--account-bar)); }
+  .demo-bar { grid-area: demo; padding: 8px 10px; align-items: stretch; flex-direction: column; gap: 7px; }
   .demo-bar button { width: 100%; }
+  .install-notice { grid-area: install; }
   .conversation-head { display: none; }
-  .mobile-header { min-height: 66px; padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; align-items: center; }
+  .mobile-header { grid-area: nav; min-height: 66px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--paper); display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; align-items: center; }
+  .thread { grid-area: thread; }
+  .composer-zone { grid-area: compose; }
   .mobile-nav-trigger { min-width: 0; min-height: 48px; padding: 4px 8px; border: 0; border-radius: 12px; background: transparent; display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; }
   .menu-glyph { font-size: 22px; }
   .mobile-space { min-width: 0; display: grid; text-align: left; }
@@ -394,18 +415,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .proposal-head { align-items: flex-start; flex-wrap: wrap; }
   .proposal-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr 1fr; }
   .proposal-actions .primary-button { min-height: 52px; }
-  .agent-studio { padding: 20px 16px; }
+  .studio-backdrop, .backup-backdrop, .report-backdrop { padding: 0; place-items: end center; }
+  .agent-studio, .backup-dialog, .report-dialog { width: 100%; max-height: 100dvh; border-radius: 18px 18px 0 0; padding: 20px 16px max(20px, env(safe-area-inset-bottom)); }
   .studio-head h2 { font-size: 28px; }
   .studio-intro.hire { font-size: 16px; }
   .studio-name small, .budget-fields small, .capability-list small { font-size: 13px; }
   .budget-fields { grid-template-columns: 1fr; }
   .budget-fields legend { grid-column: auto; }
   .studio-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr; }
-  .backup-dialog { padding: 20px 16px; }
   .backup-head h2 { font-size: 28px; }
   .backup-preview dl > div { grid-template-columns: 1fr; gap: 2px; }
   .backup-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr; }
-  .report-backdrop { padding-inline: 8px; }
   .report-dialog { padding-inline: 16px; }
   .report-totals dl { grid-template-columns: 1fr; }
   .report-total-net { grid-column: auto; }
@@ -417,6 +437,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .empty-state { margin-block: clamp(10px, 2vh, 32px); }
   .thread { padding-top: 22px; }
   .composer-zone { padding: 0 10px max(8px, env(safe-area-inset-bottom)); }
+  .composer { grid-template-columns: minmax(0, 1fr) 48px; grid-template-areas: "text text" "suggest send"; }
+  .composer textarea { grid-area: text; }
+  .suggest-button { grid-area: suggest; width: 100%; }
+  .send-button { grid-area: send; }
   .save-status span:last-child { display: none; }
 }
 
@@ -428,7 +452,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .proposal-actions { grid-template-columns: 1fr; }
   .proposal-actions .secondary-button { order: 1; }
   .proposal-actions .primary-button { order: 2; }
-  .studio-backdrop, .backup-backdrop, .report-backdrop { padding-inline: 8px; }
   .agent-studio, .backup-dialog, .report-dialog { padding-inline: 12px; }
   .report-filters { grid-template-columns: 1fr; }
   .report-filter-wide { grid-column: auto; }
@@ -447,7 +470,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .mobile-nav-trigger { padding-inline: 2px; grid-template-columns: 28px minmax(0, 1fr); }
   .composer-zone, .thread { padding-inline: 5px; }
   /* Three controls no longer fit side by side, so each one takes a row. */
-  .composer { grid-template-columns: minmax(0, 1fr); }
+  .composer { grid-template-columns: minmax(0, 1fr); grid-template-areas: "text" "suggest" "send"; }
   .suggest-button, .send-button { width: 100%; }
   .proposal-head .risk { border-radius: 8px; }
   .quick-actions button { width: 100%; white-space: normal; }
@@ -469,7 +492,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
 
-.suggest-button { min-height: 48px; padding: 0 15px; border: 1px solid var(--forest); border-radius: 12px; background: var(--forest); color: var(--paper); font-size: 14px; font-weight: 750; }
+.suggest-button { min-width: 44px; min-height: 48px; padding: 0 15px; border: 1px solid var(--forest); border-radius: 12px; background: var(--forest); color: var(--paper); font-size: 14px; font-weight: 750; }
 .suggest-button:hover:enabled { background: var(--forest-2); border-color: var(--forest-2); }
 .suggest-button:disabled { opacity: .5; }
 .suggest-button[aria-busy="true"] { opacity: 1; }

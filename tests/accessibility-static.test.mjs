@@ -134,10 +134,15 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /htmlFor="studio-max-clp"/);
   assert.match(workbench, /htmlFor="studio-max-commands"/);
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
-  assert.match(css, /\.suggest-button \{ min-height: 48px/);
+  assert.match(css, /\.suggest-button \{ min-width: 44px; min-height: 48px/);
   assert.match(css, /\.empty-examples button \{[^}]*min-height: 44px/s);
   assert.match(css, /\.message-actions button \{[^}]*min-height: 44px/s);
   assert.match(css, /\.send-button, \.icon-button \{ width: 48px; height: 48px/);
+  assert.match(css, /grid-template-areas: "thread" "nav" "compose"/);
+  assert.match(css, /grid-template-areas: "text text" "suggest send"/);
+  assert.match(css, /\.mobile-header \{ grid-area: nav/);
+  assert.match(css, /\.agent-studio, \.backup-dialog, \.report-dialog \{ max-height: calc\(100dvh - 36px\)/);
+  assert.match(css, /\.agent-studio, \.backup-dialog, \.report-dialog \{ width: 100%; max-height: 100dvh/);
   assert.match(workbench, /aria-busy=\{suggestState\.phase === "loading" \? true : undefined\}/);
   assert.match(workbench, /Rechazar la sugerencia/);
   assert.match(css, /\.backup-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
