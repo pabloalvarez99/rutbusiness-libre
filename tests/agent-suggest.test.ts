@@ -154,11 +154,13 @@ test("the person can accept, edit, or reject the suggested draft", () => {
 
   assert.deepEqual(suggestionReducer(edited, { type: "accepted" }), initialSuggestionState);
   assert.deepEqual(suggestionReducer(review, { type: "rejected" }), initialSuggestionState);
+  assert.deepEqual(suggestionReducer(loading, { type: "dismissed" }), initialSuggestionState, "leaving the message clears a stalled read");
 
   const failed = suggestionReducer(loading, { type: "failed", error: "sin modelo local" });
   assert.equal(failed.phase, "error");
   assert.equal(failed.suggestion, null);
   assert.equal(failed.error, "sin modelo local");
+  assert.deepEqual(suggestionReducer(failed, { type: "dismissed" }), initialSuggestionState);
 });
 
 test("editing outside a review never invents a draft", () => {
@@ -177,6 +179,15 @@ test("accepting a suggestion cannot skip the review the kernel depends on", () =
   assert.equal("confirmed_by" in draft, false);
   assert.deepEqual(Object.keys(draft).sort(), ["amount", "amountIssue", "description", "kind", "kindIssue", "paymentMethod", "person"]);
   assert.equal(suggestionWarnings(suggestion).length > 0, true, "un rechazo previsible se muestra antes de confirmar");
+  // Accepting and rejecting only clear the panel. Nothing here becomes a command.
+  assert.deepEqual(suggestionReducer({
+    phase: "review",
+    suggestion,
+    suggestedDraft: draft,
+    message: "compre mercaderia por 2500",
+    edited: false,
+    error: null,
+  }, { type: "accepted" }), initialSuggestionState);
 });
 
 test("the request stays on the local API and asks for a bounded context", async () => {

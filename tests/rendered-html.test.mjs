@@ -57,6 +57,9 @@ test("offers a locally hosted suggestion the person still has to confirm", async
   const html = await (await render()).text();
   assert.match(html, /Sugerir/);
   assert.match(html, /Sugerir una ficha con el modelo local de este equipo/);
+  assert.match(html, /Por ejemplo, toca una frase y ajústala/);
+  assert.match(html, /Vendí pan por 4\.500 en efectivo/);
+  assert.match(html, /class="message-author"/);
 
   const [suggest, workbench] = await Promise.all([
     readFile(new URL("../app/agent-suggest.ts", import.meta.url), "utf8"),
@@ -68,8 +71,12 @@ test("offers a locally hosted suggestion the person still has to confirm", async
   assert.doesNotMatch(suggest, /enqueueLocalChange|idempotency_key|confirmed_by/);
   // Accepting a suggestion re-enters the existing reviewed-command path.
   assert.match(workbench, /suggestionToDraft\(outcome\.suggestion, text\), returnFocus\)/);
+  assert.match(workbench, /enqueueLocalChange/);
+  assert.match(workbench, /Rechazar la sugerencia/);
+  assert.match(workbench, /Leyendo…/);
   // The synthetic demo stays offline, so the control is closed there.
   assert.match(workbench, /suggestState\.phase === "loading" \|\| demoMode/);
+  assert.match(workbench, /Sugerir ficha no disponible: la demostración ficticia no usa la red/);
 });
 
 test("ships a scoped PWA and no disposable starter", async () => {

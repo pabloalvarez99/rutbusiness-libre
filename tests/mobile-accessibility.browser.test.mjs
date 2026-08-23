@@ -119,6 +119,20 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await client.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
   await waitForBrowserValue(client, "Boolean(document.querySelector('.mobile-nav-trigger'))");
   await waitForBrowserValue(client, "document.querySelector('.conversation').inert === false");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.empty-examples'))");
+  assert.deepEqual(await client.evaluate(`[...document.querySelectorAll('.empty-examples button')].map((button) => button.textContent)`), [
+    "«Vendí pan por 4.500 en efectivo»",
+    "«Pagué 12.000 de gas»",
+    "«Rosa quedó debiendo 3.000»",
+  ]);
+  assert.equal(await client.evaluate("document.querySelector('.message-author').textContent"), "Mi ayudante");
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.message-stamp'))"), false, "the greeting has no clock");
+  assert.ok(await client.evaluate(`[...document.querySelectorAll('.empty-examples button, .suggest-button')].every((button) => {
+    const rect = button.getBoundingClientRect();
+    return rect.height >= 44 && rect.width >= 44;
+  })`));
+  await client.evaluate("document.querySelector('.empty-examples button').click(); true");
+  assert.match(await client.evaluate("document.querySelector('#message').value"), /Vendí pan por 4\.500 en efectivo/);
 
   const closedTree = await client.send("Accessibility.getFullAXTree");
   const closedNames = closedTree.nodes.filter((node) => !node.ignored).map((node) => node.name?.value).filter(Boolean);
@@ -244,7 +258,31 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
   await client.evaluate("document.querySelectorAll('.side-section')[1].querySelectorAll('button')[0].click(); true");
   await waitForBrowserValue(client, "Boolean(document.querySelector('.sync-record'))");
-  assert.equal(await client.evaluate("document.querySelectorAll('.message-agent')[1].textContent"), "Mi ayudante");
+  assert.deepEqual(await client.evaluate(`[...document.querySelectorAll('.message')].map((message) => ({
+    author: message.querySelector('.message-author').textContent,
+    stamp: message.querySelector('.message-stamp')?.textContent ?? null,
+  }))`).then((entries) => entries.map((entry) => ({ author: entry.author, stamped: /^[0-9]{2}:[0-9]{2}$/.test(entry.stamp ?? "") }))), [
+    // The seeded greeting has no instant to show; the turn this session wrote is stamped.
+    { author: "Mi ayudante", stamped: false },
+    { author: "Mi ayudante", stamped: true },
+  ], "every turn names its author and a turn written now shows its time");
+
+  await client.evaluate(`(() => {
+    const textarea = document.querySelector('#message');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(textarea, "Vendí pan por 4.500 en efectivo");
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  await waitForBrowserValue(client, "document.querySelector('.suggest-button') && !document.querySelector('.suggest-button').disabled");
+  await client.evaluate("document.querySelector('.suggest-button').click(); true");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.message.failed'))");
+  const failedCopy = await client.evaluate("document.querySelector('.message.failed .message-body').textContent");
+  assert.match(failedCopy, /modelo (instalado en tu equipo|local)/i);
+  assert.doesNotMatch(failedCopy, /http|127\.0\.0\.1|localhost|fetch|JSON|API|endpoint|\b[45]\d\d\b/);
+  assert.equal(await client.evaluate("document.querySelector('.message.person .message-author').textContent"), "Tú");
+  assert.equal(await client.evaluate("document.querySelector('.suggest-retry').textContent"), "Volver a intentar");
+  assert.equal(await client.evaluate("document.querySelector('.suggest-by-hand').textContent"), "Escribir la ficha a mano");
 
   for (const width of [320, 360, 375, 760, 160]) {
     await client.send("Emulation.setDeviceMetricsOverride", { width, height: width === 160 ? 380 : 760, deviceScaleFactor: 1, mobile: true });
@@ -261,6 +299,13 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
     })()`);
     assert.deepEqual(reflow, { innerWidth: width, scrollWidth: width, clipped: false, small: false });
   }
+
+  await client.evaluate("document.querySelector('.suggest-by-hand').click(); true");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.proposal-summary'))");
+  assert.match(await client.evaluate("document.querySelector('.proposal-summary').textContent"), /Venta · \$4\.500 · Efectivo/);
+  assert.equal(await client.evaluate("document.querySelector('.proposal button[type=button]').textContent"), "Cancelar sin guardar");
+  await client.evaluate("document.querySelector('.proposal button[type=button]').click(); true");
+  await waitForBrowserValue(client, "!document.querySelector('.proposal')");
 
   await client.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await waitForBrowserValue(client, "document.querySelector('.status-copy').textContent.includes('Sin internet')");

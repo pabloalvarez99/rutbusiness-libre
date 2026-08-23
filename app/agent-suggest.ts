@@ -145,7 +145,8 @@ export type SuggestionAction =
   | { type: "failed"; error: string }
   | { type: "edited" }
   | { type: "accepted" }
-  | { type: "rejected" };
+  | { type: "rejected" }
+  | { type: "dismissed" };
 
 /** The lifecycle a person drives: ask, then edit, accept, or reject. Nothing here executes. */
 export function suggestionReducer(state: SuggestionState, action: SuggestionAction): SuggestionState {
@@ -166,8 +167,11 @@ export function suggestionReducer(state: SuggestionState, action: SuggestionActi
     case "edited":
       // The proposal stays visible as provenance; what gets saved is now the person's own draft.
       return state.phase === "review" ? { ...state, edited: true } : state;
+    // "dismissed" leaves the panel empty too: a stalled read belongs to the message that
+    // asked for it, never to whatever the person types or opens next.
     case "accepted":
     case "rejected":
+    case "dismissed":
       return { ...initialSuggestionState };
     default:
       return state;

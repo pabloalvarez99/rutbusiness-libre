@@ -30,8 +30,15 @@ import {
   validateLocalBackup,
 } from "./local-backup";
 import type { ValidatedLocalBackup } from "./local-backup";
-import { inferFinancialReview, parseClpInput } from "./financial-contract";
+import { formatClp, inferFinancialReview, intentLabels as labels, parseClpInput } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
+import {
+  CONVERSATION_STARTERS,
+  isEmptyConversation,
+  summarizeDraft,
+  threadEntries,
+} from "./conversation";
+import type { ConversationMessage } from "./conversation";
 import { SyncDrainScheduler } from "./sync-scheduler";
 import { LocalUpgradeError } from "./local-migrations";
 import { beginLocalOperation } from "./local-operation";
@@ -115,7 +122,7 @@ type Activity = {
   remoteReceipt?: SyncAck["receipt"];
   denialReceipt?: DenialReceipt;
 };
-type Message = { id: string; from: "person" | "agent"; body: string; authorName?: string };
+type Message = ConversationMessage;
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
 type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; syntheticDemo?: SyntheticDemoSession };
 type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
@@ -152,12 +159,6 @@ const API_BASE = configuredApiBase
 const requiredCapability: Record<IntentKind, Capability> = {
   sale: "record_sales", credit: "record_credit", payment: "record_payments", expense: "record_expenses",
 };
-const labels: Record<IntentKind, string> = {
-  sale: "Venta",
-  credit: "Fiado",
-  payment: "Abono",
-  expense: "Gasto",
-};
 const initialMessages: Record<string, Message[]> = {
   [agentScopeKey(spaces[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", authorName: "Mi ayudante", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
   [agentScopeKey(spaces[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", authorName: "Cobranzas", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
@@ -166,10 +167,6 @@ const initialMessages: Record<string, Message[]> = {
 
 function id() {
   return crypto.randomUUID();
-}
-
-function formatClp(value: number | bigint) {
-  return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(value);
 }
 
 function formatCanonicalClp(value: string) {
@@ -254,6 +251,7 @@ export function Workbench() {
   const pendingProposalFocus = useRef<HTMLElement | null>(null);
   const proposalTitleRef = useRef<HTMLHeadingElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
   const demoTitleRef = useRef<HTMLHeadingElement>(null);
   const demoResetTitleRef = useRef<HTMLHeadingElement>(null);
   const demoEntryRef = useRef<HTMLButtonElement>(null);
@@ -545,6 +543,9 @@ export function Workbench() {
     activityPage,
   );
   const spaceActivities = activityHistory.items;
+  const conversation = threadEntries(spaceMessages, suggestState, agent?.name);
+  const conversationLength = conversation.length;
+  const emptyConversation = isEmptyConversation(spaceMessages, activityHistory.total);
   const reportLedgerPage = useMemo(
     () => forwardLedgerPage(localReport?.rows ?? [], reportPage),
     [localReport, reportPage],
@@ -679,6 +680,14 @@ export function Workbench() {
     const timeout = window.setTimeout(() => focusTarget(0), 0);
     return () => { cancelled = true; window.clearTimeout(timeout); };
   }, [receiptFocusActivityId, reportOpen, agentId, activities]);
+
+  // A chat that grows below the fold stops reading like a chat, so the newest turn stays
+  // visible. An open ficha owns the view instead: focusProposal already scrolled to it.
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (!thread || draft) return;
+    thread.scrollTop = thread.scrollHeight;
+  }, [conversationLength, draft, messageScope]);
 
   function focusProposal() {
     window.requestAnimationFrame(() => proposalTitleRef.current?.focus());
@@ -992,6 +1001,7 @@ export function Workbench() {
     if (nextSpaceId === spaceId) { closeMenu(); return; }
     if (draft) { blockContextChange(); return; }
     const firstAgent = agents.find((item) => item.spaceId === nextSpaceId);
+    dispatchSuggest({ type: "dismissed" });
     setSpaceId(nextSpaceId);
     if (firstAgent) setAgentId(firstAgent.id);
     setActivityPage(0);
@@ -1002,6 +1012,7 @@ export function Workbench() {
   function changeAgent(nextAgentId: string) {
     if (nextAgentId === agent?.id) { closeMenu(); return; }
     if (draft) { blockContextChange(); return; }
+    dispatchSuggest({ type: "dismissed" });
     setAgentId(nextAgentId);
     setActivityPage(0);
     closeMenu();
@@ -1047,19 +1058,34 @@ export function Workbench() {
     finishProposal("Ficha cancelada. No se guardó ningún registro.");
   }
 
+  function sayIt(scope: string, message: Omit<Message, "id" | "at">) {
+    setMessages((current) => ({
+      ...current,
+      [scope]: [...(current[scope] ?? []), { ...message, id: id(), at: new Date().toISOString() }],
+    }));
+  }
+
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = composer.trim();
-    if (!text || !propose(inferFinancialReview(text), composerRef.current)) return;
-    setMessages((current) => ({
-      ...current,
-      [messageScope]: [...(current[messageScope] ?? []), { id: id(), from: "person", body: text }],
-    }));
+    if (!text) return;
+    // A message written by hand replaces whatever the model was still saying about the last one.
+    dispatchSuggest({ type: "dismissed" });
+    if (!propose(inferFinancialReview(text), composerRef.current)) return;
+    sayIt(messageScope, { from: "person", body: text });
     setComposer("");
   }
 
-  async function askSuggestion(returnFocus: HTMLElement) {
-    const text = composer.trim();
+  /** Writing the ficha by hand after a failed read: the message is already in the thread. */
+  function writeByHand(text: string) {
+    const pending = text.trim();
+    if (!pending || draft) return;
+    dispatchSuggest({ type: "dismissed" });
+    propose(inferFinancialReview(pending), composerRef.current);
+  }
+
+  async function askSuggestion(returnFocus: HTMLElement | null, retryOf?: string) {
+    const text = (retryOf ?? composer).trim();
     if (!text || draft || suggestState.phase === "loading") return;
     if (demoMode) {
       setNotice("La demostración ficticia no usa la red ni el modelo local.");
@@ -1070,7 +1096,14 @@ export function Workbench() {
       return;
     }
     const scope = { spaceId, assignmentId: agent.id, messageScope };
+    const agentName = agent.name;
     dispatchSuggest({ type: "requested", message: text });
+    // What the person said belongs in the thread before the model answers, and a retry
+    // reuses the turn that is already there instead of repeating it.
+    if (!retryOf) {
+      sayIt(scope.messageScope, { from: "person", body: text });
+      setComposer("");
+    }
     setNotice("Le estoy pidiendo una lectura al modelo local de este equipo…");
     const outcome = await requestAgentSuggestion({
       baseUrl: API_BASE,
@@ -1082,7 +1115,7 @@ export function Workbench() {
     if (!outcome.ok) {
       dispatchSuggest({ type: "failed", error: outcome.error });
       setNotice(outcome.error);
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".suggest-retry")?.focus());
       return;
     }
     dispatchSuggest({ type: "suggested", suggestion: outcome.suggestion });
@@ -1090,20 +1123,11 @@ export function Workbench() {
       dispatchSuggest({ type: "rejected" });
       return;
     }
-    setMessages((current) => ({
-      ...current,
-      [scope.messageScope]: [
-        ...(current[scope.messageScope] ?? []),
-        { id: id(), from: "person", body: text },
-        {
-          id: id(),
-          from: "agent",
-          authorName: agent.name,
-          body: `${outcome.suggestion.explanation} Revisa la ficha: nada se guarda hasta que tú confirmes.`,
-        },
-      ],
-    }));
-    setComposer("");
+    sayIt(scope.messageScope, {
+      from: "agent",
+      authorName: agentName,
+      body: `${outcome.suggestion.explanation} Revisa la ficha: nada se guarda hasta que tú confirmes.`,
+    });
   }
 
   async function confirm(event: FormEvent<HTMLFormElement>) {
@@ -1177,6 +1201,7 @@ export function Workbench() {
       ...messages,
       [draftContext.messageScope]: [...(messages[draftContext.messageScope] ?? []), {
         id: id(),
+        at: new Date().toISOString(),
         from: "agent" as const,
         authorName: proposalAgent.name,
         body: demoGeneration
@@ -1472,7 +1497,7 @@ export function Workbench() {
           <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && <button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button>}</div>
         </header>
 
-        <div className="thread">
+        <div className="thread" ref={threadRef}>
           {demoMode && syntheticDemo && (
             <section className="demo-walkthrough" aria-labelledby="demo-walkthrough-title">
               <header>
@@ -1514,12 +1539,40 @@ export function Workbench() {
               <p className="demo-boundary">Fuera de esta demo: fiado, impuestos/SII, custodia y gobernanza. Tampoco se simulan correcciones: el contrato reserva un evento compensatorio nuevo, nunca una mutación, pero ese comando público aún no existe.</p>
             </section>
           )}
-          {spaceMessages.map((message) => (
-            <div className={`message ${message.from}`} key={message.id}>
-              {message.from === "agent" && <span className="message-agent">{message.authorName ?? "Agente de esta asignación"}</span>}
-              <p>{message.body}</p>
-            </div>
-          ))}
+          {conversation.map((entry) => {
+            if (entry.kind === "message") {
+              return (
+                <article className={`message ${entry.from}`} key={entry.id}>
+                  <p className="message-meta">
+                    <span className="message-author">{entry.author}</span>
+                    {entry.stamp && <time className="message-stamp" dateTime={entry.at}>{entry.stamp}</time>}
+                  </p>
+                  <p className="message-body">{entry.body}</p>
+                </article>
+              );
+            }
+            if (entry.kind === "thinking") {
+              return (
+                <article className="message agent thinking" key={entry.id} id={entry.id} tabIndex={-1} aria-busy="true">
+                  <p className="message-meta"><span className="message-author">{entry.author}</span></p>
+                  <p className="message-body">
+                    <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
+                    {entry.body}
+                  </p>
+                </article>
+              );
+            }
+            return (
+              <article className="message agent failed" key={entry.id}>
+                <p className="message-meta"><span className="message-author">{entry.author}</span></p>
+                <p className="message-body">{entry.body}</p>
+                <p className="message-actions">
+                  <button className="suggest-retry" type="button" disabled={Boolean(draft)} onClick={() => void askSuggestion(composerRef.current, entry.retryMessage)}>Volver a intentar</button>
+                  <button className="suggest-by-hand" type="button" disabled={Boolean(draft)} onClick={() => writeByHand(entry.retryMessage)}>Escribir la ficha a mano</button>
+                </p>
+              </article>
+            );
+          })}
           {spaceActivities.map((activity) => (
             <article id={`receipt-history-${activity.id}`} className={`sync-record ${activity.syncStatus} ${demoMode ? "demo-receipt" : ""}`} key={activity.id} tabIndex={-1} aria-label={`Comprobante e historial de ${labels[activity.kind]} por ${formatClp(activity.amountClp)}`} data-demo-receipt={demoMode ? activity.receipt : undefined}>
               <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
@@ -1550,12 +1603,23 @@ export function Workbench() {
               }}>Cargar {LEDGER_PAGE_SIZE} anteriores</button>
             </div>
           </nav>}
-          {activityHistory.total === 0 && spaceMessages.length === 1 && (
+          {emptyConversation && (
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
               <h2>¿Qué quieres hacer?</h2>
               <p>Aquí anotas las ventas y los gastos de {space.name}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>
-              <p className="empty-examples">Por ejemplo: «vendí 2 kilos de pan a 4.500 en efectivo» o «pagué 12.000 de gas».</p>
+              <p className="empty-lead">Por ejemplo, toca una frase y ajústala:</p>
+              <ul className="empty-examples" aria-label="Frases para empezar">
+                {CONVERSATION_STARTERS.map((starter) => (
+                  <li key={starter}>
+                    <button type="button" disabled={Boolean(draft)} onClick={() => {
+                      setComposer(starter);
+                      composerRef.current?.focus();
+                      setNotice("Frase de ejemplo lista en el mensaje. Edítala y envíala o pide una sugerencia.");
+                    }}>«{starter}»</button>
+                  </li>
+                ))}
+              </ul>
               <button ref={demoEntryRef} className="secondary-button demo-entry" type="button" disabled={demoBusy} onClick={() => void enterSyntheticDemo()}>{demoBusy ? "Preparando datos ficticios…" : syntheticDemo ? "Continuar con datos ficticios" : "Explorar con datos ficticios"}</button>
               <small>No crea cuentas, no usa datos reales y no envía información.</small>
               {demoError && <p className="demo-error" role="alert">{demoError}</p>}
@@ -1564,7 +1628,11 @@ export function Workbench() {
 
           {draft && (
             <form className="proposal" aria-labelledby="proposal-title" aria-describedby="proposal-boundary" aria-busy={saving} onSubmit={(event) => void confirm(event)} noValidate>
-              <div className="proposal-head"><span>REVISIÓN FINAL</span><span className="risk">Requiere tu confirmación</span></div>
+              <div className="proposal-head">
+                <span>{suggestState.phase === "review" ? "BORRADOR SUGERIDO" : "REVISIÓN FINAL"}</span>
+                <span className="risk">Requiere tu confirmación</span>
+              </div>
+              <p className="proposal-summary">{summarizeDraft(draft)}</p>
               {suggestState.phase === "review" && suggestState.suggestion && (
                 <section className="suggestion-note" aria-labelledby="suggestion-note-title">
                   <p className="eyebrow" id="suggestion-note-title">
@@ -1572,6 +1640,7 @@ export function Workbench() {
                     {suggestState.edited ? " · editada por ti" : ""}
                   </p>
                   <p>{suggestState.suggestion.explanation}</p>
+                  <p className="suggestion-choice">Puedes aceptarla, editar cualquier campo o rechazarla. Nada se guarda hasta que confirmes.</p>
                   {suggestionWarnings(suggestState.suggestion).length > 0 && (
                     <ul className="suggestion-warnings">
                       {suggestionWarnings(suggestState.suggestion).map((warning) => <li key={warning}>{warning}</li>)}
@@ -1627,7 +1696,7 @@ export function Workbench() {
               <p className="proposal-note" id="proposal-boundary">{demoMode
                 ? `Esta revisión pertenece a ${SYNTHETIC_DEMO_LABEL}. Se guarda solo en el espacio ficticio local, no llama servicios externos y no acredita cumplimiento tributario.`
                 : "Este es un registro interno. Al guardar queda primero en este dispositivo. Si configuraste un servidor, luego se sube y el servidor confirma que lo guardó; esa confirmación no es un respaldo. No se emite ni se envía una boleta al SII."}</p>
-              <div className="proposal-actions"><button className="secondary-button" type="button" onClick={cancelProposal}>Cancelar sin guardar</button><button className="primary-button" type="submit" disabled={saving}>{saving ? "Guardando en este dispositivo…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
+              <div className="proposal-actions"><button className="secondary-button" type="button" onClick={cancelProposal}>{suggestState.phase === "review" ? "Rechazar la sugerencia" : "Cancelar sin guardar"}</button><button className="primary-button" type="submit" disabled={saving}>{saving ? "Guardando en este dispositivo…" : draft.kind && reviewAmount?.ok ? `Guardar ${labels[draft.kind].toLocaleLowerCase("es-CL")} por ${formatClp(reviewAmount.amount)}` : "Completa la revisión"}</button></div>
             </form>
           )}
         </div>
@@ -1644,19 +1713,30 @@ export function Workbench() {
           </div>
           <form className="composer" onSubmit={send}>
             <label className="sr-only" htmlFor="message">Cuéntame qué pasó</label>
-            <textarea ref={composerRef} id="message" rows={1} value={composer} disabled={Boolean(draft)} aria-describedby={draft ? "proposal-in-progress" : undefined} onChange={(event) => setComposer(event.target.value)} placeholder={draft ? "Termina la ficha abierta" : "Cuéntame qué pasó…"} />
+            <textarea
+              ref={composerRef}
+              id="message"
+              rows={1}
+              value={composer}
+              disabled={Boolean(draft) || suggestState.phase === "loading"}
+              aria-describedby={draft ? "proposal-in-progress" : undefined}
+              onChange={(event) => setComposer(event.target.value)}
+              placeholder={draft ? "Termina la ficha abierta" : suggestState.phase === "loading" ? "El modelo local está leyendo…" : "Cuéntame qué pasó…"}
+            />
             <button
               className="suggest-button"
               type="button"
               disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading" || demoMode}
+              aria-busy={suggestState.phase === "loading" ? true : undefined}
               aria-label={demoMode
                 ? "Sugerir ficha no disponible: la demostración ficticia no usa la red"
-                : "Sugerir una ficha con el modelo local de este equipo"}
+                : suggestState.phase === "loading"
+                  ? "Leyendo el modelo local de este equipo"
+                  : "Sugerir una ficha con el modelo local de este equipo"}
               onClick={(event) => void askSuggestion(event.currentTarget)}
             >{suggestState.phase === "loading" ? "Leyendo…" : "Sugerir"}</button>
-            <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim()} aria-label="Enviar y revisar">↑</button>
+            <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading"} aria-label="Enviar y revisar">↑</button>
           </form>
-          {suggestState.phase === "error" && suggestState.error && <p className="suggestion-error" role="alert">{suggestState.error}</p>}
           {draft && <p className="sr-only" id="proposal-in-progress">Hay una ficha abierta. Guárdala o cancélala antes de escribir otro movimiento.</p>}
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{notice}</p>
           <div className="save-status"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" /><span className="status-copy">{notice}</span><span>{demoMode ? SYNTHETIC_DEMO_LABEL : "Tus espacios no mezclan datos"}</span></div>

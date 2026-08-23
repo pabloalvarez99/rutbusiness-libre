@@ -1,5 +1,23 @@
 import type { IntentKind, PaymentMethod } from "./sync-contract.ts";
 
+/** One place formats whole CLP for the screen, so a review, a receipt and a chat line agree. */
+export function formatClp(value: number | bigint): string {
+  return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(value);
+}
+
+export const intentLabels: Record<IntentKind, string> = {
+  sale: "Venta",
+  credit: "Fiado",
+  payment: "Abono",
+  expense: "Gasto",
+};
+
+export const paymentLabels: Record<PaymentMethod, string> = {
+  efectivo: "Efectivo",
+  transferencia: "Transferencia",
+  otro: "Otro medio",
+};
+
 export type ClpParseResult =
   | { ok: true; amount: number }
   | { ok: false; error: string };

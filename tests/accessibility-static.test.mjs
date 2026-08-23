@@ -91,7 +91,12 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /outline: 3px solid #fff/);
   assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
+  assert.match(css, /\.suggest-button \{ min-height: 48px/);
+  assert.match(css, /\.empty-examples button \{[^}]*min-height: 44px/s);
+  assert.match(css, /\.message-actions button \{[^}]*min-height: 44px/s);
   assert.match(css, /\.send-button, \.icon-button \{ width: 48px; height: 48px/);
+  assert.match(workbench, /aria-busy=\{suggestState\.phase === "loading" \? true : undefined\}/);
+  assert.match(workbench, /Rechazar la sugerencia/);
   assert.match(css, /\.backup-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
   assert.match(css, /\.backup-file input \{ width: 100%; min-height: 48px/);
   assert.match(css, /\.restore-confirm \{ min-height: 58px/);
