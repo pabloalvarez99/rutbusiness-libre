@@ -10,6 +10,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Seed replay, bounded local/full tiers, PostgreSQL non-skip rules, and performance report envelopes are authoritative in `docs/conformance.md`; full evidence requires `npm run conformance:full`.
 - The optional synthetic walkthrough owns one reserved browser-local scope in `app/synthetic-demo.ts`; its no-network, generation-fenced exact reset, export-only label, and unsupported-domain limits are authoritative in `docs/architecture.md` and `docs/backup-restore.md`.
 - `app/local-report.ts` is the sole browser-local report/CSV owner; accepted-only formulas, scope-before-validation, fixed columns, digest semantics, pending exclusions, and claims are authoritative in `docs/local-reports.md`. Large-history UI uses explicit 50-row pages in `app/ledger-pagination.ts`; synthetic scale fixtures and differential envelopes live in `tests/large-ledger-fixtures.ts` and `docs/conformance.md`.
+- `app/google-account.ts` owns the home-chrome Google sign-in: one `localStorage` key, no client secret, no server verification, and it authorizes nothing in the ledger, cloud, or SII. Its scope, OAuth flow, env var, and the third-party CSP allowance in `worker/index.ts` are authoritative in `docs/google-signin.md`.
 
 ## Maintaining this file
 

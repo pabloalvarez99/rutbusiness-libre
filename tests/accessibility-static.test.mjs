@@ -15,10 +15,11 @@ function contrast(foreground, background) {
 }
 
 test("mobile transaction source keeps durable scope and explicit accessibility semantics", async () => {
-  const [workbench, css, pwaUpgrade] = await Promise.all([
+  const [workbench, css, pwaUpgrade, accountBar] = await Promise.all([
     readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../app/pwa-upgrade.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/account-bar.tsx", import.meta.url), "utf8"),
   ]);
 
   assert.match(workbench, /aria-expanded=\{menuOpen\}/);
@@ -75,6 +76,16 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /No se emite ni se envía una boleta al SII/);
   assert.doesNotMatch(workbench, /Adjuntar foto|aria-label="Hablar"|Nuevo espacio|Abrir cuenta/);
 
+  // Home chrome: one obvious sign-in control, and it never traps focus outside
+  // an open workbench dialog.
+  assert.match(accountBar, /className="google-signin"/);
+  assert.match(accountBar, /GOOGLE_SIGN_IN_LABEL/);
+  assert.match(accountBar, /inert=\{dialogOpen \? true : undefined\}/);
+  assert.match(accountBar, /aria-describedby=\{shownNotice \? "account-notice" : undefined\}/);
+  assert.match(accountBar, /role="status" aria-live="polite"/);
+  assert.match(accountBar, /aria-hidden="true" focusable="false"/);
+  assert.equal((accountBar.match(/aria-live="polite"/gu) ?? []).length, 1);
+
   assert.match(css, /visibility: hidden; pointer-events: none; transform: translateX/);
   assert.match(css, /\.sidebar\.open \{ visibility: visible; pointer-events: auto/);
   assert.match(css, /outline: 3px solid #fff/);
@@ -88,6 +99,11 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.report-filters input, \.report-filters select \{ min-width: 0; width: 100%; min-height: 48px/);
   assert.match(css, /\.ledger-pagination button \{ min-height: 44px/);
   assert.match(css, /\.ledger-pagination > div \{ display: grid; grid-template-columns: 1fr/);
+  assert.match(css, /\.google-signin \{ min-height: 46px/);
+  assert.match(css, /\.account-signout \{ min-height: 44px/);
+  assert.match(css, /\.account-notice:empty \{ display: none; \}/);
+  assert.match(css, /\.account-bar \+ \.shell \{ min-height: calc\(100dvh - var\(--account-bar\)\)/);
+  assert.match(css, /\.account-bar \+ \.shell \.conversation \{ height: calc\(100dvh - var\(--account-bar\)\)/);
   assert.match(css, /@media \(forced-colors: active\)/);
   assert.doesNotMatch(css, /html \{[^}]*min-width: 320px/s);
 });
@@ -100,6 +116,9 @@ test("critical text and the two-tone focus indicator meet static contrast thresh
     ["#ffffff", "#c94f38"],
     ["#61440b", "#ffedc6"],
     ["#b7cfc4", "#123f31"],
+    ["#fffefb", "#123f31"],
+    ["#123f31", "#dcecdf"],
+    ["#4e3c18", "#fff9e9"],
   ];
   for (const [foreground, background] of textPairs) {
     assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background} must be at least 4.5:1`);

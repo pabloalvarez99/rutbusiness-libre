@@ -133,15 +133,27 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
     };
   })()`), { expanded: "false", controls: "mobile-navigation", sidebarVisibility: "hidden", currents: ["page", "true"] });
 
-  await client.evaluate("document.activeElement.blur(); document.body.focus(); true");
-  await key(client, "Tab");
-  assert.equal(await client.evaluate("document.activeElement.className"), "mobile-nav-trigger");
-  const focusStyle = await client.evaluate(`(() => {
+  const focusedStyle = () => client.evaluate(`(() => {
     const element = document.activeElement;
     const style = getComputedStyle(element);
     const rect = element.getBoundingClientRect();
     return { outlineWidth: style.outlineWidth, outlineColor: style.outlineColor, shadow: style.boxShadow, width: rect.width, height: rect.height };
   })()`);
+
+  await client.evaluate("document.activeElement.blur(); document.body.focus(); true");
+  // The home chrome comes before the workbench, so its sign-in control is the
+  // first tab stop and answers to the same focus and tap-target contract.
+  await key(client, "Tab");
+  assert.equal(await client.evaluate("document.activeElement.className"), "google-signin");
+  const signInFocus = await focusedStyle();
+  assert.equal(signInFocus.outlineWidth, "3px");
+  assert.equal(signInFocus.outlineColor, "rgb(255, 255, 255)");
+  assert.notEqual(signInFocus.shadow, "none");
+  assert.ok(signInFocus.width >= 44 && signInFocus.height >= 44);
+
+  await key(client, "Tab");
+  assert.equal(await client.evaluate("document.activeElement.className"), "mobile-nav-trigger");
+  const focusStyle = await focusedStyle();
   assert.equal(focusStyle.outlineWidth, "3px");
   assert.equal(focusStyle.outlineColor, "rgb(255, 255, 255)");
   assert.notEqual(focusStyle.shadow, "none");
@@ -165,7 +177,10 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await waitForBrowserValue(client, "document.activeElement.id === 'proposal-title'");
   assert.equal(await client.evaluate("document.activeElement.id"), "proposal-title");
   assert.equal(await client.evaluate("document.querySelector('.proposal').getAttribute('aria-labelledby')"), "proposal-title");
-  assert.equal(await client.evaluate("document.querySelectorAll('[aria-live]').length"), 1);
+  assert.equal(await client.evaluate("document.querySelectorAll('.shell [aria-live]').length"), 1);
+  // The home chrome keeps its own single status region, outside the workbench,
+  // so the two never compete for one announcement.
+  assert.equal(await client.evaluate("document.querySelectorAll('.account-bar [aria-live]').length"), 1);
   assert.equal(await client.evaluate("document.querySelector('.thread').hasAttribute('aria-live')"), false);
 
   await client.evaluate("document.querySelector('.proposal button[type=submit]').click(); true");

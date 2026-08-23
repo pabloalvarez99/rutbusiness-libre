@@ -25,6 +25,7 @@ Fases 1, 2 y 3 ejecutables, más contratos y persistencia opt-in de fase 4 (sin 
 - **Respaldo local** secundario en la PWA: writer v2, reader v1/v2 con adapters y goldens, export manual del espacio activo y restore guardado solo en un perfil local vacío, con validación previa, preview, transacción IndexedDB y prueba de digest. No incluye custodia, upload, agenda, réplica ni cifrado;
 - recorrido sintético opcional desde el estado vacío, siempre marcado **Datos ficticios / demostración**, con seed determinista aislado, venta revisada/recibo append-only, propuesta acotada, export local rotulado, salida/reanudación y reset cercado por generación. Nunca entra al drain de red ni sustituye el uso normal;
 - ruta secundaria **Informes**: un informe local sobrio del ledger económico aceptado, con filtros inclusivos/clock visible, fórmulas enteras CLP, desglose, secuencia+digest, detalle y drill-down. Exporta CSV UTF-8 determinista más manifest; pendientes quedan fuera de totales. No es dashboard, estado contable, declaración tributaria, registro SII, auditoría, analítica cloud ni archivo legal.
+- **Iniciar sesión con Google** como control primario del encabezado de la portada: identidad de navegador para la persona que usa el dispositivo, con client id público, perfil guardado solo en `localStorage` y cierre de sesión explícito. No la verifica ningún servidor de RutBusiness y no autoriza sincronización cloud, piloto Chile, SII ni capacidades del ledger: el workbench funciona igual sin cuenta. Detalle y límites en [`docs/google-signin.md`](docs/google-signin.md).
 
 La confirmación remota de `/api/v1` significa que la API local persistió el evento en su archivo; no significa backup cloud. `RUTBUSINESS_DATA_FILE`, el bundle SQL v2 y el JSON de la PWA son transportes distintos y no se importan entre sí. El JSON PWA cubre los hechos browser-locales allowlisted del espacio; no cubre el archivo del servidor. El proceso v1 puede reiniciarse conservando idempotencia si vuelve a usar su mismo archivo. Estas copias manuales locales no son backup continuo, disaster recovery ni archivo legal/tributario, y no están cifradas.
 
@@ -41,6 +42,8 @@ En otra terminal:
 NEXT_PUBLIC_SYNC_API_URL=http://127.0.0.1:8080 npm run dev
 curl http://127.0.0.1:8080/health
 ```
+
+Para habilitar el botón de Google agrega `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (client id **web** público, terminado en `.apps.googleusercontent.com`, con este origen entre los orígenes JavaScript autorizados). Sin la variable el botón se muestra igual y explica en pantalla qué falta. El client *secret* no se usa y no debe llegar al bundle del navegador; ver [`docs/google-signin.md`](docs/google-signin.md).
 
 La API escucha solo en `127.0.0.1:8080`. Los dos espacios y tres asignaciones iniciales se declaran en `crates/api/src/main.rs`; después, sus políticas se cambian mediante `/api/v1/agent-controls` y quedan en el snapshot durable. `rutbusiness-api-state.json` es estado operativo local, no un backup.
 
@@ -82,6 +85,8 @@ vercel link
 # Solo si existe una API Rust separada y alcanzable desde el navegador:
 vercel env add NEXT_PUBLIC_SYNC_API_URL preview
 vercel env add NEXT_PUBLIC_SYNC_API_URL production
+vercel env add NEXT_PUBLIC_GOOGLE_CLIENT_ID preview
+vercel env add NEXT_PUBLIC_GOOGLE_CLIENT_ID production
 
 vercel deploy                 # preview
 curl -I https://URL-DEL-PREVIEW/

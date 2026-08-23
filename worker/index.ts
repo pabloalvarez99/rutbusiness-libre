@@ -25,13 +25,20 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+// Google Identity Services is the only third-party origin the app may reach,
+// and only for the home-chrome sign-in in `app/google-account.ts`. Ledger data
+// never leaves the device: `connect-src` still allows no other host.
+const GOOGLE_IDENTITY_ORIGIN = "https://accounts.google.com";
+const GOOGLE_USERINFO_ORIGIN = "https://www.googleapis.com";
+
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'",
+  `script-src 'self' 'unsafe-inline' ${GOOGLE_IDENTITY_ORIGIN}/gsi/`,
+  `style-src 'self' 'unsafe-inline' ${GOOGLE_IDENTITY_ORIGIN}/gsi/style`,
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  `connect-src 'self' ${GOOGLE_IDENTITY_ORIGIN}/gsi/ ${GOOGLE_USERINFO_ORIGIN}/oauth2/`,
+  `frame-src 'self' ${GOOGLE_IDENTITY_ORIGIN}/gsi/`,
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",

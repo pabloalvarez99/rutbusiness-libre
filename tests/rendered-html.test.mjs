@@ -14,7 +14,15 @@ async function render() {
 test("renders the RutBusiness local-first workspace", async () => {
   const response = await render();
   assert.equal(response.status, 200);
-  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  const csp = response.headers.get("content-security-policy") ?? "";
+  assert.match(csp, /frame-ancestors 'none'/);
+  // Google Identity Services is the only third-party origin, and only for
+  // sign-in: ledger traffic still has nowhere but this origin to go.
+  assert.match(csp, /script-src 'self' 'unsafe-inline' https:\/\/accounts\.google\.com\/gsi\//);
+  assert.match(csp, /connect-src 'self' https:\/\/accounts\.google\.com\/gsi\/ https:\/\/www\.googleapis\.com\/oauth2\//);
+  assert.match(csp, /frame-src 'self' https:\/\/accounts\.google\.com\/gsi\//);
+  assert.match(csp, /img-src 'self' data: blob:;/);
+  assert.doesNotMatch(csp, /googletagmanager|google-analytics|\*[; ]/);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   const html = await response.text();
@@ -26,6 +34,15 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.match(html, /Informes/);
   assert.match(html, /Informe local del ledger aceptado/);
   assert.match(html, /manifest\.webmanifest/);
+  // The sign-in control is server-rendered chrome, so it is on screen before
+  // hydration and cannot hide behind Agent Studio, a menu, or a later screen.
+  assert.match(html, /<header class="account-bar"[^>]*aria-label="Cuenta"/);
+  assert.match(html, /class="google-signin"[\s\S]*?<span>Iniciar sesión con Google<\/span>/);
+  assert.ok(
+    html.indexOf('class="account-bar"') < html.indexOf('<main class="shell'),
+    "the account chrome must render above the workbench",
+  );
+  assert.doesNotMatch(html, /Cerrar sesión|account-signout/, "the server render is signed out");
   assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
 });
 

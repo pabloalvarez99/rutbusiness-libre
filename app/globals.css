@@ -12,6 +12,8 @@
   --gold: #e8b85b;
   --line: #dedbd2;
   --shadow: 0 18px 50px rgb(20 48 38 / 8%);
+  --account-bar-row: 62px;
+  --account-bar: 62px;
 }
 * { box-sizing: border-box; }
 html { max-width: 100%; overflow-x: clip; scroll-behavior: smooth; }
@@ -26,6 +28,29 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 
+/* Home chrome: the sign-in control is the first thing on the first screen. */
+.account-bar { position: sticky; z-index: 10; top: 0; border-bottom: 1px solid var(--line); background: var(--paper); }
+.account-bar-row { min-height: var(--account-bar-row); padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-brand { min-width: 0; margin: 0; display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 800; letter-spacing: -.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-brand small { color: var(--muted); font-size: 12px; font-weight: 700; }
+.account-brand-mark { width: 30px; height: 30px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 9px 9px 9px 3px; background: var(--forest); color: var(--paper); font: 600 19px var(--font-serif), serif; }
+.google-signin { min-height: 46px; flex: 0 0 auto; padding: 0 18px; border: 1px solid var(--forest); border-radius: 12px; background: var(--forest); color: var(--paper); display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 800; box-shadow: 0 6px 18px rgb(18 63 49 / 22%); }
+.google-signin:hover { background: var(--forest-2); border-color: var(--forest-2); }
+.google-signin[aria-busy="true"] { opacity: .78; }
+.google-mark { flex: 0 0 auto; padding: 3px; border-radius: 50%; background: #fff; }
+.google-signin > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-identity { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.account-avatar { width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; background: var(--mint); color: var(--forest); font-size: 15px; font-weight: 800; }
+.account-who { min-width: 0; display: grid; gap: 1px; }
+.account-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.account-who small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.account-signout { min-height: 44px; flex: 0 0 auto; padding: 0 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); font-size: 14px; font-weight: 700; }
+.account-signout:hover { border-color: var(--forest); }
+.account-notice { margin: 0 16px 11px; padding: 10px 13px; border: 1px solid #9b8650; border-radius: 12px; background: #fff9e9; color: #4e3c18; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.account-notice:empty { display: none; }
+.account-bar + .shell { min-height: calc(100dvh - var(--account-bar)); }
+.account-bar + .shell .sidebar { top: var(--account-bar); height: calc(100dvh - var(--account-bar)); }
+.account-bar + .shell .conversation { height: calc(100dvh - var(--account-bar)); }
 .shell { min-height: 100dvh; display: grid; grid-template-columns: 282px minmax(0, 1fr); }
 .upgrade-notice { position: fixed; z-index: 45; top: 14px; right: 14px; width: min(520px, calc(100vw - 28px)); min-height: 58px; padding: 12px 13px 12px 16px; border: 1px solid #9b8650; border-radius: 13px; background: #fff9e9; color: #4e3c18; box-shadow: 0 12px 34px rgb(18 44 34 / 16%); display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 1.45; }
 .upgrade-notice.blocked { border-color: #c98d7f; background: #fff4f0; color: #702c22; }
@@ -256,7 +281,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backdrop { display: none; }
 
 @media (max-width: 760px) {
+  :root { --account-bar-row: 58px; --account-bar: 58px; }
   .shell { display: block; }
+  .account-bar-row { padding-inline: 10px; }
+  .account-notice { margin-inline: 10px; }
+  .account-brand > span:last-child { display: none; }
   .upgrade-notice { top: 8px; right: 8px; width: calc(100vw - 16px); align-items: stretch; flex-direction: column; }
   .upgrade-notice button { width: 100%; }
   .sidebar { position: fixed; left: 0; width: min(294px, calc(100vw - 24px)); padding-top: 14px; visibility: hidden; pointer-events: none; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 18px 0 50px rgb(0 0 0 / 18%); }
@@ -312,6 +341,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (max-width: 360px) {
+  .google-signin { min-width: 0; padding-inline: 12px; font-size: 14px; }
   .thread { padding-inline: 10px; }
   .proposal { padding: 14px 12px; }
   .proposal h2 { font-size: 27px; }
@@ -322,6 +352,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (max-width: 220px) {
+  .account-bar-row { padding-inline: 4px; gap: 6px; }
+  .account-brand { display: none; }
+  .google-signin { flex: 1 1 auto; padding-inline: 8px; }
+  .account-identity { flex: 1 1 auto; }
+  .account-avatar { display: none; }
+  .account-signout { padding-inline: 8px; }
   .mobile-header { padding-inline: 4px; }
   .mobile-nav-trigger { padding-inline: 2px; grid-template-columns: 28px minmax(0, 1fr); }
   .composer-zone, .thread { padding-inline: 5px; }
@@ -330,6 +366,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (forced-colors: active) {
+  .account-bar { border-bottom: 2px solid CanvasText; }
+  .google-signin, .account-signout, .account-notice { border: 2px solid CanvasText; }
   .report-dialog, .report-filters input, .report-filters select, .report-demo-label, .report-loading, .report-error, .ledger-pagination { border: 2px solid CanvasText; }
   .report-ledger-row, .report-provenance, .report-totals, .report-breakdown, .report-corrections, .report-pending, .report-actions { border-color: CanvasText; }
   .correction-link { border-left-color: LinkText; }
