@@ -68,6 +68,19 @@ Evidencia del host de referencia (2026-08-22, Linux x86_64, i3-10105F de 8 CPU, 
 
 No hay piso de throughput: eso sería comparar hardware, no invariantes. Los envelopes son deliberadamente generosos y operativos: p99 15 s, HWM 2 GiB, 256 KiB de crecimiento de base por evento más 32 MiB, 256 KiB WAL por evento más 64 MiB, 128 KiB de bundle por evento más 8 MiB y hasta 12 conexiones totales del drill. Buscan detectar runaway, timeout roto, conexión sin límite o crecimiento de orden equivocado, no premiar microsegundos. Si fallan, se investiga la regresión; no se debilita una invariante ni se baja la escala para obtener verde.
 
+## Ledger browser-local grande
+
+Los fixtures sintéticos viven en `tests/large-ledger-fixtures.ts` (24, 10.000 y 25.000 eventos aceptados, más 8 pendientes). Cubren venta/gasto/fiado/abono, medios, timestamps idénticos, Unicode, recibos, idempotencia, compensaciones append-only y un scope oculto que no puede alterar digests. No se cargan en la PWA de producción.
+
+Evidencia de este host (2026-08-23, Linux x86_64, i3-10105F de 8 CPU, 24 GiB, Chromium headless, Node 26):
+
+- Antes de paginar el detalle: 10.000 eventos sintéticos pintaban ~290k nodos DOM, 9,8 s hasta el informe útil y una long task de 1,7 s. No se volvió a serializar el grafo CDP (`Runtime.getProperties`); esa API revienta en esta escala.
+- Node, mismo fixture: derivación de referencia 271 ms y CSV 57 ms a 10k; con `yieldEvery: 250`, 376 ms y 95 ms y los mismos 4.175.671 bytes de CSV. Preparar el ledger cuesta 122 ms; reaplicar un filtro de tipo reusa esa preparación en 66 ms. Restore PWA del transporte local a 10k conservó el digest lógico.
+- 25.000 eventos de dominio: 571 ms de derivación, 139 ms de CSV, ~105 MiB RSS extra. 50.000 duplicaría ese RSS sin una interacción de usuario nueva, así que no es fixture comprometido.
+- Después en UI: el hilo visible muestra 50 comprobantes o 50 filas de informe por página; el DOM del detalle queda acotado a esa ventana. Referencia y lotes deben emitir los mismos totales CLP, orden, CSV y digests. El abort de un filtro no borra la outbox.
+
+Estos números describen el camino sintético medido; no son umbrales de microsegundos ni una afirmación sobre datos reales. SQL v2 sigue usando los índices ya documentados en [`postgresql.md`](postgresql.md); no se añadió ninguno para esta escala browser-local.
+
 ## Límites honestos
 
 La evidencia aplica al storage SQL v2 opt-in y a la outbox v1 probada por separado. No simula pérdida/corrupción del volumen, failover, dos procesos sobre el snapshot JSON v1, réplica ni disaster recovery. Los bundles siguen siendo exports locales sin cifrado/custodia. Ningún checkpoint añade endpoint, telemetría, servicio externo o claim cloud.

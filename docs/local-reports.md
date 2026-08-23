@@ -79,15 +79,19 @@ Todo informe derivado para el scope reservado conserva `synthetic_data: true`, e
 
 El diálogo usa foco inicial/retorno, Escape, fondo inerte, controles de al menos 44 px, reflow estrecho/zoom, colores de sistema bajo forced-colors y reduced-motion. Los cambios de filtro anuncian concisamente resultado o error. Cada fila enlaza al comprobante/historial inmutable existente y mueve el foco allí sin animación.
 
+Historiales grandes no virtualizan ni hacen scroll infinito. El detalle del informe, los pendientes y los comprobantes visibles usan páginas explícitas de 50 filas (`app/ledger-pagination.ts`) con botones, estado `aria-live` y `aria-posinset`/`aria-setsize`. El drill-down abre la página que contiene el comprobante y restaura el foco. Un abort de filtro cancela solo trabajo obsoleto; no descarta comandos pendientes.
+
+La derivación se parte en preparación autorizada (validación, orden, digest de fuente) y proyección de filtros. Cambiar un filtro reutiliza la preparación. En el navegador se cede cada 250 registros; `yieldEvery: 0` conserva el camino de referencia síncrono usado por los goldens. Totales, orden, CSV y digests deben coincidir entre ambos.
+
 La generación de archivos participa en `beginLocalOperation`, de modo que una activación PWA espera a que termine. BroadcastChannel vuelve a leer estado tras cambios de otra pestaña y recalcula con el mismo owner. Operación offline y equivalencia después de backup/restore están en las pruebas browser/domain.
 
 ## Verificación
 
 ```bash
-node --experimental-strip-types --test tests/local-report.test.ts
+node --experimental-strip-types --test tests/local-report.test.ts tests/ledger-pagination.test.ts tests/large-ledger.test.ts
 node --test tests/local-report.browser.test.mjs
 npm test
 npm run conformance:full
 ```
 
-El corpus cubre totales exactos y frontera CLP, bindings revisados alterados, compensaciones, timestamps idénticos/secuencia FIFO, bordes de zona, scopes no autorizados, CSV con comas/comillas/saltos/Unicode/fórmulas, offline, dos pestañas y equivalencia lógica tras backup/restore. El gate completo conserva contratos, migraciones, chaos, SQLite y PostgreSQL/RLS según [`conformance.md`](conformance.md).
+El corpus cubre totales exactos y frontera CLP, bindings revisados alterados, compensaciones, timestamps idénticos/secuencia FIFO, bordes de zona, scopes no autorizados, CSV con comas/comillas/saltos/Unicode/fórmulas, offline, dos pestañas y equivalencia lógica tras backup/restore. Los fixtures sintéticos de escala (24, 10.000 y 25.000 eventos) comparan el camino de referencia con el de lotes/yield, un oráculo CLP independiente, CSV/digest y restore del transporte PWA; todos marcan `synthetic_data`. El gate completo conserva contratos, migraciones, chaos, SQLite y PostgreSQL/RLS según [`conformance.md`](conformance.md).

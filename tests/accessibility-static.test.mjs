@@ -27,7 +27,8 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /inert=\{!migrationReady \|\| menuOpen \|\| studioOpen \|\| backupOpen \|\| reportOpen \? true : undefined\}/);
   assert.match(workbench, /aria-current=\{current \? "page"/);
   assert.match(workbench, /aria-current=\{current \? "true"/);
-  assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
+  assert.match(workbench, /activity\.agentAssignmentId === activityAgentId/);
+  assert.match(workbench, /newestLedgerPage\(/);
   assert.match(workbench, /authorName: proposalAgent\.name/);
   assert.match(workbench, /No se cambió de espacio ni de agente/);
   assert.match(workbench, />Respaldo local<small>\{demoMode \? "Exportar datos ficticios" : "Exportar o restaurar manualmente"\}/);
@@ -55,7 +56,13 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /document\.getElementById\(`proposal-\$\{firstError\}`\)\?\.focus/);
   assert.match(workbench, /La ficha conserva tus valores para reintentar/);
   assert.doesNotMatch(workbench, /className="thread" aria-live/);
-  assert.equal((workbench.match(/aria-live="polite"/g) ?? []).length, 2);
+  assert.equal((workbench.match(/aria-live="polite"/g) ?? []).length, 5);
+  assert.match(workbench, /aria-label="Páginas del historial de comprobantes"/);
+  assert.match(workbench, /aria-label="Páginas del detalle cronológico"/);
+  assert.match(workbench, /Cargar \{LEDGER_PAGE_SIZE\} anteriores/);
+  assert.match(workbench, /aria-posinset=\{reportLedgerPage\.start \+ index\}/);
+  assert.match(workbench, /ol start=\{reportLedgerPage\.start\}/);
+  assert.doesNotMatch(workbench, /infinite-scroll|IntersectionObserver/);
   assert.match(workbench, /Preparar actualización/);
   assert.match(workbench, /Recargar cuando termine/);
   assert.match(pwaUpgrade, /no se hará automáticamente/);
@@ -79,6 +86,8 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.restore-confirm \{ min-height: 58px/);
   assert.match(css, /\.report-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
   assert.match(css, /\.report-filters input, \.report-filters select \{ min-width: 0; width: 100%; min-height: 48px/);
+  assert.match(css, /\.ledger-pagination button \{ min-height: 44px/);
+  assert.match(css, /\.ledger-pagination > div \{ display: grid; grid-template-columns: 1fr/);
   assert.match(css, /@media \(forced-colors: active\)/);
   assert.doesNotMatch(css, /html \{[^}]*min-width: 320px/s);
 });

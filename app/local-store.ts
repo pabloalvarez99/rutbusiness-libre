@@ -241,21 +241,23 @@ async function withFallbackLock<T>(operation: () => Promise<T> | T): Promise<T> 
   }
 }
 
-function recordKey(value: unknown, fallback: string): string {
+function recordKey(value: unknown, index: number): string {
   if (typeof value === "object" && value !== null) {
     const candidate = value as Record<string, unknown>;
     if (typeof candidate.receipt === "string") return `${String(candidate.spaceId)}:${candidate.receipt}`;
     if (typeof candidate.id === "string" && typeof candidate.spaceId === "string") return `${candidate.spaceId}:${candidate.id}`;
     if (typeof candidate.id === "string") return candidate.id;
   }
-  return fallback;
+  // JSON is only a compatibility fallback for old unkeyed values. Do not
+  // serialize every normal ledger record merely to prepare an unused argument.
+  return JSON.stringify(value) || String(index);
 }
 
 function unionRecords<T>(current: T[], incoming: T[]): T[] {
   const merged = current.slice();
-  const keys = new Set(current.map((value, index) => recordKey(value, JSON.stringify(value) || String(index))));
+  const keys = new Set(current.map((value, index) => recordKey(value, index)));
   for (const [index, value] of incoming.entries()) {
-    const key = recordKey(value, JSON.stringify(value) || String(index));
+    const key = recordKey(value, index);
     if (!keys.has(key)) {
       keys.add(key);
       merged.push(value);
@@ -328,9 +330,10 @@ function mergeEnqueueState<T extends DurableState>(current: T | null, incoming: 
 function mergePersistedState<T extends DurableState>(current: T | null, incoming: T): T {
   if (!current) return incoming;
   const merged = { ...current, ...incoming } as T;
+  const currentByReceipt = new Map(current.activities.map((activity) => [activity.receipt, activity]));
   const incomingByReceipt = new Map(incoming.activities.map((activity) => [activity.receipt, activity]));
   merged.activities = unionRecords(current.activities, incoming.activities).map((activity) => {
-    const prior = current.activities.find((candidate) => candidate.receipt === activity.receipt);
+    const prior = currentByReceipt.get(activity.receipt);
     const next = incomingByReceipt.get(activity.receipt);
     if (prior?.syncStatus === "confirmed" || prior?.syncStatus === "denied") return prior;
     return next ?? activity;

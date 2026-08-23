@@ -248,3 +248,128 @@ test("Informe local works offline, updates across tabs, reflows, announces, and 
   await waitForBrowserValue(first, "document.activeElement.id?.startsWith('receipt-history-')");
   assert.match(await first.evaluate("document.activeElement.getAttribute('aria-label')"), /Comprobante e historial de Venta por.*4\.500/u);
 });
+
+test("large local history paginates receipts and report rows without an infinite-scroll trap", { timeout: 90_000 }, async (context) => {
+  const appPort = 51_500 + (process.pid % 400);
+  const chromePort = 52_500 + (process.pid % 400);
+  const profile = await mkdtemp(join(process.cwd(), ".chrome-ledger-page-test-"));
+  const app = spawn(join(process.cwd(), "node_modules/.bin/vinext"), ["start", "--port", String(appPort)], {
+    cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"],
+  });
+  const chrome = spawn("/usr/bin/google-chrome-stable", [
+    "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+    `--remote-debugging-port=${chromePort}`, `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const clients = [];
+  context.after(async () => {
+    for (const client of clients) client.close();
+    const chromeExited = chrome.exitCode === null ? once(chrome, "exit") : Promise.resolve();
+    const appExited = app.exitCode === null ? once(app, "exit") : Promise.resolve();
+    chrome.kill("SIGTERM"); app.kill("SIGTERM");
+    await Promise.all([chromeExited, appExited]);
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  await Promise.all([
+    waitFor(`http://127.0.0.1:${appPort}/`),
+    waitFor(`http://127.0.0.1:${chromePort}/json/version`),
+  ]);
+  const target = await fetch(`http://127.0.0.1:${chromePort}/json/new?about:blank`, { method: "PUT" }).then((response) => response.json());
+  const client = new CdpClient(target.webSocketDebuggerUrl);
+  clients.push(client);
+  await client.connect();
+  await Promise.all([client.send("Page.enable"), client.send("Runtime.enable"), client.send("Network.enable")]);
+  await client.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 760, deviceScaleFactor: 1, mobile: true });
+  await client.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.mobile-nav-trigger')) && document.querySelector('.conversation').inert === false");
+  await client.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+
+  await client.evaluate(`new Promise((resolve, reject) => {
+    const open = indexedDB.open('rutbusiness-local-v1');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      const transaction = database.transaction(['state'], 'readwrite');
+      const request = transaction.objectStore('state').get('current');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const stored = request.result ?? { key: 'current', value: { activities: [], messages: {}, agents: [], agentChanges: [] } };
+        const spaceId = '0195f000-0000-7000-8000-000000000001';
+        const agentId = '0195f000-0000-7000-8000-000000000101';
+        const hex = (value) => value.toString(16).padStart(12, '0');
+        stored.value.activities = Array.from({ length: 120 }, (_, index) => {
+          const sequence = index + 1;
+          const receipt = '0195f000-0000-7000-8000-' + hex(0xc10000000000 + sequence);
+          const eventId = '0195f000-0000-7000-8000-' + hex(0xc20000000000 + sequence);
+          const receiptId = '0195f000-0000-7000-8000-' + hex(0xc30000000000 + sequence);
+          const activityId = '0195f000-0000-7000-8000-' + hex(0xc40000000000 + sequence);
+          const event = {
+            id: eventId, sequence, space_id: spaceId, agent_assignment_id: agentId,
+            kind: 'sale', amount: 1000 + sequence, description: 'Venta paginada ' + sequence,
+            person: null, payment_method: 'efectivo', command_key: receipt,
+          };
+          return {
+            id: activityId, spaceId, agentAssignmentId: agentId, kind: 'sale',
+            description: event.description, amount: String(event.amount), amountClp: event.amount,
+            person: '', paymentMethod: 'efectivo', createdAt: '2026-07-01T12:00:00.000Z',
+            receipt, syncStatus: 'confirmed', remoteEventId: eventId, remoteReceiptId: receiptId,
+            remoteSequence: sequence, remoteEvent: event,
+            remoteReceipt: { id: receiptId, command_key: receipt, space_id: spaceId, agent_assignment_id: agentId, ledger_event_id: eventId, kind: 'sale', amount: event.amount, payment_method: 'efectivo' },
+          };
+        });
+        transaction.objectStore('state').put({ ...stored, value: stored.value, updatedAt: new Date().toISOString() });
+      };
+      transaction.oncomplete = () => {
+        database.close();
+        const channel = new BroadcastChannel('rutbusiness.local-change.v1');
+        channel.postMessage({ type: 'state' }); channel.close(); resolve(true);
+      };
+      transaction.onerror = () => reject(transaction.error);
+    };
+  })`);
+  await waitForBrowserValue(client, "document.querySelectorAll('.sync-record').length === 50", 15_000);
+  assert.match(await client.evaluate("document.querySelector('.activity-pagination').textContent"), /Mostrando 1–50 de 120 comprobantes/u);
+  assert.equal(await client.evaluate(`(() => {
+    const button = document.querySelector('.activity-pagination button:last-child');
+    button.focus();
+    button.click();
+    return document.activeElement === button;
+  })()`), true);
+  await waitForBrowserValue(client, "document.querySelector('.activity-pagination').textContent.includes('51–100')");
+  assert.equal(await client.evaluate("document.querySelectorAll('.sync-record').length"), 50);
+  assert.equal(await client.evaluate("document.activeElement.closest('.activity-pagination') !== null"), true);
+
+  await openReport(client);
+  await waitForBrowserValue(client, "document.querySelectorAll('.report-ledger-row').length === 50");
+  assert.match(await client.evaluate("document.querySelector('.report-pagination').textContent"), /Eventos 1–50 de 120/u);
+  const pagination = await client.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.report-pagination button')];
+    return buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      return { height: rect.height, width: rect.width, disabled: button.disabled, text: button.textContent };
+    });
+  })()`);
+  assert.equal(pagination[0].disabled, true);
+  assert.ok(pagination.every((button) => button.height >= 44 && button.width >= 44));
+  await client.evaluate("document.querySelector('.report-pagination button:last-child').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.report-pagination').textContent.includes('51–100')");
+  assert.match(await client.evaluate("document.querySelector('.report-dialog .sr-only[role=status]').textContent"), /eventos 51 a 100 de 120/u);
+  assert.equal(await client.evaluate("document.querySelector('ol[start]').getAttribute('start')"), "51");
+
+  await client.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 680, deviceScaleFactor: 2, mobile: true });
+  const zoomed = await client.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.report-pagination button')].map((button) => {
+      const rect = button.getBoundingClientRect();
+      return { height: rect.height, clipped: rect.left < -1 || rect.right > innerWidth + 1 };
+    });
+    return { scrollWidth: document.documentElement.scrollWidth, innerWidth, small: buttons.some((item) => item.height < 44), clipped: buttons.some((item) => item.clipped) };
+  })()`);
+  assert.deepEqual(zoomed, { scrollWidth: 320, innerWidth: 320, small: false, clipped: false });
+
+  await client.evaluate("document.querySelector('.report-ledger-row .receipt-link').click(); true");
+  await waitForBrowserValue(client, "!document.querySelector('.report-dialog')");
+  await waitForBrowserValue(client, "document.activeElement.id?.startsWith('receipt-history-')");
+  assert.match(await client.evaluate("document.activeElement.getAttribute('aria-label')"), /Venta por.*1\.051/u);
+  assert.match(await client.evaluate("document.activeElement.textContent"), /Venta paginada 51/u);
+  assert.match(await client.evaluate("document.querySelector('.activity-pagination').textContent"), /51–100 de 120/u);
+});

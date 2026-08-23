@@ -42,6 +42,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const MAX_SAFE_CLP = BigInt("9007199254740991");
 const MAX_U64 = BigInt("18446744073709551615");
 const paymentOrder = ["efectivo", "transferencia", "otro", "sin_medio"] as const;
+export const LOCAL_REPORT_BROWSER_BATCH_SIZE = 250;
 
 export type ReportPaymentFilter = "all" | PaymentMethod | "sin_medio";
 export type ReportEventFilter = "all" | IntentKind;
@@ -193,6 +194,23 @@ export type LocalReportCsvExport = {
   manifest: LocalReportCsvManifest;
 };
 
+export type LocalReportExecution = {
+  /** Obsolete filter work can be stopped; accepted or pending source facts are never changed. */
+  signal?: AbortSignal;
+  /** Zero keeps the deterministic synchronous reference path used by domain tests. */
+  yieldEvery?: number;
+  yieldControl?: () => Promise<void>;
+};
+
+export type PreparedLocalLedger = {
+  spaceId: string;
+  synthetic: boolean;
+  authorizedAgentNames: ReadonlyMap<string, string>;
+  fullyLinked: readonly LocalReportRow[];
+  pending: readonly PendingLedgerRecord[];
+  sourceLedgerDigest: string;
+};
+
 function reportError(message: string): never {
   throw new Error(`El informe local no se puede verificar: ${message}`);
 }
@@ -270,19 +288,38 @@ function validateTimeZone(value: string): string {
   return value;
 }
 
-export function localDateForTimestamp(timestamp: string, timeZone: string): string {
-  canonicalTimestamp(timestamp, "occurrence_time");
+function localDateFormatter(timeZone: string): (timestamp: string) => string {
   validateTimeZone(timeZone);
-  const parts = new Intl.DateTimeFormat("en", {
+  const formatter = new Intl.DateTimeFormat("en", {
     timeZone,
     calendar: "gregory",
     numberingSystem: "latn",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
+  });
+  return (timestamp) => {
+    const parts = formatter.formatToParts(new Date(timestamp));
+    let year = "";
+    let month = "";
+    let day = "";
+    for (const part of parts) {
+      if (part.type === "year") year = part.value;
+      else if (part.type === "month") month = part.value;
+      else if (part.type === "day") day = part.value;
+    }
+    return `${year}-${month}-${day}`;
+  };
+}
+
+/** Reuses one validated IANA formatter while callers scan a large ledger. */
+export function createLocalDateProjector(timeZone: string): (timestamp: string) => string {
+  const project = localDateFormatter(timeZone);
+  return (timestamp) => project(canonicalTimestamp(timestamp, "occurrence_time"));
+}
+
+export function localDateForTimestamp(timestamp: string, timeZone: string): string {
+  return createLocalDateProjector(timeZone)(timestamp);
 }
 
 function movementFor(kind: IntentKind): ReportMovement {
@@ -366,7 +403,7 @@ function validatePending(record: PendingLedgerRecord): PendingLedgerRecord {
   };
 }
 
-function canonicalFilters(filters: LocalReportFilters, authorizedAgents: Map<string, string>): LocalReportFilters {
+function canonicalFilters(filters: LocalReportFilters, authorizedAgents: ReadonlyMap<string, string>): LocalReportFilters {
   const dateStart = validateDate(filters.dateStart, "la fecha inicial");
   const dateEnd = validateDate(filters.dateEnd, "la fecha final");
   if (dateStart > dateEnd) reportError("la fecha inicial es posterior a la final");
@@ -392,39 +429,269 @@ function canonicalFilters(filters: LocalReportFilters, authorizedAgents: Map<str
 function matchesFilters(
   value: Pick<AcceptedLedgerRecord, "occurredAt" | "paymentMethod" | "kind" | "agentAssignmentId">,
   filters: LocalReportFilters,
+  projectLocalDate: (timestamp: string) => string,
 ): boolean {
-  const localDate = localDateForTimestamp(value.occurredAt, filters.timeZone);
+  const localDate = projectLocalDate(value.occurredAt);
   return localDate >= filters.dateStart && localDate <= filters.dateEnd
     && (filters.paymentMethod === "all" || (filters.paymentMethod === "sin_medio" ? value.paymentMethod === null : value.paymentMethod === filters.paymentMethod))
     && (filters.eventType === "all" || value.kind === filters.eventType)
     && (filters.agentAssignmentId === null || value.agentAssignmentId === filters.agentAssignmentId);
 }
 
-function totalsFor(rows: readonly LocalReportRow[]): LocalReportTotals {
-  let income = BigInt(0);
-  let outflow = BigInt(0);
-  let credit = BigInt(0);
-  for (const row of rows) {
-    const amount = BigInt(row.amountClp);
-    if (row.movement === "income") income += amount;
-    else if (row.movement === "outflow") outflow += amount;
-    else credit += amount;
-  }
+type MutableTotals = { income: bigint; outflow: bigint; credit: bigint; count: number };
+
+function finalizedTotals(value: MutableTotals): LocalReportTotals {
   return {
-    incomeClp: income.toString(),
-    outflowClp: outflow.toString(),
-    netClp: (income - outflow).toString(),
-    creditClp: credit.toString(),
+    incomeClp: value.income.toString(),
+    outflowClp: value.outflow.toString(),
+    netClp: (value.income - value.outflow).toString(),
+    creditClp: value.credit.toString(),
   };
 }
 
-function breakdownFor(rows: readonly LocalReportRow[]): LocalPaymentBreakdown[] {
-  return paymentOrder.flatMap((paymentMethod) => {
-    const matching = rows.filter((row) => paymentMethod === "sin_medio" ? row.paymentMethod === null : row.paymentMethod === paymentMethod);
-    if (matching.length === 0) return [];
-    const totals = totalsFor(matching);
-    return [{ paymentMethod, acceptedEvents: String(matching.length), ...totals }];
+function summariesFor(rows: readonly LocalReportRow[]): { totals: LocalReportTotals; paymentBreakdown: LocalPaymentBreakdown[] } {
+  const empty = (): MutableTotals => ({ income: BigInt(0), outflow: BigInt(0), credit: BigInt(0), count: 0 });
+  const all = empty();
+  const payments = new Map<(typeof paymentOrder)[number], MutableTotals>(paymentOrder.map((method) => [method, empty()]));
+  for (const row of rows) {
+    const amount = BigInt(row.amountClp);
+    const method = row.paymentMethod ?? "sin_medio";
+    const matching = payments.get(method)!;
+    all.count += 1;
+    matching.count += 1;
+    if (row.movement === "income") {
+      all.income += amount;
+      matching.income += amount;
+    } else if (row.movement === "outflow") {
+      all.outflow += amount;
+      matching.outflow += amount;
+    } else {
+      all.credit += amount;
+      matching.credit += amount;
+    }
+  }
+  return {
+    totals: finalizedTotals(all),
+    paymentBreakdown: paymentOrder.flatMap((paymentMethod) => {
+      const matching = payments.get(paymentMethod)!;
+      return matching.count === 0 ? [] : [{
+        paymentMethod,
+        acceptedEvents: String(matching.count),
+        ...finalizedTotals(matching),
+      }];
+    }),
+  };
+}
+
+function decimalOrder(left: string, right: string): number {
+  return left.length - right.length || left.localeCompare(right);
+}
+
+function defaultYieldControl(): Promise<void> {
+  const candidate = (globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  if (candidate?.yield) return candidate.yield();
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function reportCheckpoint(processed: number, execution: LocalReportExecution): Promise<void> {
+  if (execution.signal?.aborted) throw new DOMException("Derivación de informe cancelada", "AbortError");
+  const yieldEvery = execution.yieldEvery ?? (typeof document === "undefined" ? 0 : LOCAL_REPORT_BROWSER_BATCH_SIZE);
+  if (yieldEvery <= 0 || processed === 0 || processed % yieldEvery !== 0) return;
+  await (execution.yieldControl ?? defaultYieldControl)();
+  if (execution.signal?.aborted) throw new DOMException("Derivación de informe cancelada", "AbortError");
+}
+
+type AuthorizedLedgerInput = {
+  spaceId: string;
+  synthetic: boolean;
+  authorizedAgents: readonly AuthorizedReportAgent[];
+  accepted: readonly AcceptedLedgerRecord[];
+  pending?: readonly PendingLedgerRecord[];
+  execution?: LocalReportExecution;
+};
+
+function authorizedAgentMap(input: Pick<AuthorizedLedgerInput, "spaceId" | "authorizedAgents">): Map<string, string> {
+  canonicalUuid(input.spaceId, "space_id");
+  const authorizedAgents = new Map<string, string>();
+  for (const agent of input.authorizedAgents) {
+    canonicalUuid(agent.id, "authorized agent id");
+    normalizedText(agent.name, "authorized agent name");
+    if (authorizedAgents.has(agent.id)) reportError("el alcance contiene una asignación duplicada");
+    authorizedAgents.set(agent.id, agent.name);
+  }
+  return authorizedAgents;
+}
+
+function sourceDigestRecords(rows: readonly LocalReportRow[]) {
+  return rows.map((record) => ({
+    spaceId: record.spaceId,
+    eventId: record.eventId,
+    receiptId: record.receiptId,
+    idempotencyKey: record.idempotencyKey,
+    localActivityId: record.localActivityId,
+    sequence: record.sequence,
+    occurredAt: record.occurredAt,
+    acceptedAt: record.acceptedAt,
+    agentAssignmentId: record.agentAssignmentId,
+    confirmerId: record.confirmerId,
+    kind: record.kind,
+    amountClp: record.amountClp,
+    paymentMethod: record.paymentMethod,
+    description: record.description,
+    person: record.person,
+    compensatesEventId: record.compensatesEventId,
+    synthetic: record.synthetic,
+  }));
+}
+
+/**
+ * Validates and links the authorized ledger once. Filter changes reuse this
+ * preparation so they do not repeat ACK/canonical work or source hashing.
+ */
+export async function prepareAuthorizedLedger(input: AuthorizedLedgerInput): Promise<PreparedLocalLedger> {
+  const execution = input.execution ?? {};
+  const authorizedAgents = authorizedAgentMap(input);
+  await reportCheckpoint(1, execution);
+
+  const accepted: AcceptedLedgerRecord[] = [];
+  for (const candidate of input.accepted) {
+    if (candidate.spaceId !== input.spaceId || !authorizedAgents.has(candidate.agentAssignmentId)) continue;
+    const record = validateAccepted(candidate);
+    if (record.synthetic !== input.synthetic) reportError("el ledger mezcla la clasificación de demostración y registros reales");
+    accepted.push(record);
+    await reportCheckpoint(accepted.length, execution);
+  }
+  accepted.sort((left, right) => decimalOrder(left.sequence, right.sequence) || left.eventId.localeCompare(right.eventId));
+
+  const eventIds = new Set<string>();
+  const receiptIds = new Set<string>();
+  const keys = new Set<string>();
+  const localIds = new Set<string>();
+  const sequences = new Set<string>();
+  const byEvent = new Map<string, AcceptedLedgerRecord>();
+  for (const record of accepted) {
+    if (eventIds.has(record.eventId) || receiptIds.has(record.receiptId) || keys.has(record.idempotencyKey)
+      || localIds.has(record.localActivityId) || sequences.has(record.sequence)) {
+      reportError("el ledger visible contiene IDs o secuencias duplicadas");
+    }
+    eventIds.add(record.eventId);
+    receiptIds.add(record.receiptId);
+    keys.add(record.idempotencyKey);
+    localIds.add(record.localActivityId);
+    sequences.add(record.sequence);
+    byEvent.set(record.eventId, record);
+  }
+
+  const fullyLinked: LocalReportRow[] = [];
+  for (const record of accepted) {
+    // A compensation target outside this exact authorized scope is omitted;
+    // neither its ID nor its existence may leak through this report.
+    const target = record.compensatesEventId ? byEvent.get(record.compensatesEventId) : undefined;
+    if (target && decimalOrder(target.sequence, record.sequence) >= 0) {
+      reportError("una compensación no apunta a un evento anterior");
+    }
+    fullyLinked.push({
+      ...record,
+      compensatesEventId: target?.eventId ?? null,
+      agentName: authorizedAgents.get(record.agentAssignmentId)!,
+      movement: movementFor(record.kind),
+      correctionTargetSequence: target?.sequence ?? null,
+      correctionTargetLocalActivityId: target?.localActivityId ?? null,
+    });
+    await reportCheckpoint(fullyLinked.length, execution);
+  }
+
+  const pending: PendingLedgerRecord[] = [];
+  for (const candidate of input.pending ?? []) {
+    if (candidate.spaceId !== input.spaceId || !authorizedAgents.has(candidate.agentAssignmentId)) continue;
+    const record = validatePending(candidate);
+    if (record.synthetic !== input.synthetic) reportError("los pendientes mezclan demostración y registros reales");
+    pending.push(record);
+    await reportCheckpoint(pending.length, execution);
+  }
+  pending.sort((left, right) => decimalOrder(left.enqueueOrdinal, right.enqueueOrdinal) || left.idempotencyKey.localeCompare(right.idempotencyKey));
+  const pendingKeys = new Set<string>();
+  const pendingOrdinals = new Set<string>();
+  for (const record of pending) {
+    if (pendingKeys.has(record.idempotencyKey) || pendingOrdinals.has(record.enqueueOrdinal) || keys.has(record.idempotencyKey)) {
+      reportError("los pendientes visibles duplican idempotencia u orden FIFO");
+    }
+    pendingKeys.add(record.idempotencyKey);
+    pendingOrdinals.add(record.enqueueOrdinal);
+  }
+
+  const sourceLedgerDigest = await sha256Canonical({
+    protocol_version: LOCAL_REPORT_VERSION,
+    source: "accepted_append_only_economic_ledger",
+    space_id: input.spaceId,
+    synthetic_data: input.synthetic,
+    records: sourceDigestRecords(fullyLinked),
   });
+  return {
+    spaceId: input.spaceId,
+    synthetic: input.synthetic,
+    authorizedAgentNames: authorizedAgents,
+    fullyLinked,
+    pending,
+    sourceLedgerDigest,
+  };
+}
+
+/** Applies inclusive filters and formulas to an already validated ledger. */
+export async function projectPreparedLedger(
+  prepared: PreparedLocalLedger,
+  rawFilters: LocalReportFilters,
+  execution: LocalReportExecution = {},
+): Promise<LocalLedgerReport> {
+  const filters = canonicalFilters(rawFilters, prepared.authorizedAgentNames);
+  const projectLocalDate = localDateFormatter(filters.timeZone);
+  const rows: LocalReportRow[] = [];
+  let filteredAccepted = 0;
+  for (const record of prepared.fullyLinked) {
+    if (matchesFilters(record, filters, projectLocalDate)) rows.push(record);
+    filteredAccepted += 1;
+    await reportCheckpoint(filteredAccepted, execution);
+  }
+  const pendingRows: LocalPendingReportRow[] = [];
+  let filteredPending = 0;
+  for (const record of prepared.pending) {
+    if (matchesFilters(record, filters, projectLocalDate)) pendingRows.push({
+      ...record,
+      agentName: prepared.authorizedAgentNames.get(record.agentAssignmentId)!,
+    });
+    filteredPending += 1;
+    await reportCheckpoint(filteredPending, execution);
+  }
+  const { totals, paymentBreakdown } = summariesFor(rows);
+  const eventRange = rows.length === 0 ? null : {
+    firstSequence: rows[0].sequence,
+    lastSequence: rows[rows.length - 1].sequence,
+    acceptedEvents: String(rows.length),
+  };
+  const logicalDigest = await sha256Canonical({
+    protocol_version: LOCAL_REPORT_VERSION,
+    source_ledger_digest: prepared.sourceLedgerDigest,
+    space_id: prepared.spaceId,
+    synthetic_data: prepared.synthetic,
+    filters,
+    rows,
+    totals,
+    payment_breakdown: paymentBreakdown,
+    event_range: eventRange,
+  });
+  return {
+    protocolVersion: LOCAL_REPORT_VERSION,
+    spaceId: prepared.spaceId,
+    synthetic: prepared.synthetic,
+    filters,
+    rows,
+    pendingRows,
+    totals,
+    paymentBreakdown,
+    eventRange,
+    sourceLedgerDigest: prepared.sourceLedgerDigest,
+    logicalDigest,
+  };
 }
 
 /**
@@ -439,145 +706,10 @@ export async function deriveLocalLedgerReport(input: {
   accepted: readonly AcceptedLedgerRecord[];
   pending?: readonly PendingLedgerRecord[];
   filters: LocalReportFilters;
+  execution?: LocalReportExecution;
 }): Promise<LocalLedgerReport> {
-  canonicalUuid(input.spaceId, "space_id");
-  const authorizedAgents = new Map<string, string>();
-  for (const agent of input.authorizedAgents) {
-    canonicalUuid(agent.id, "authorized agent id");
-    normalizedText(agent.name, "authorized agent name");
-    if (authorizedAgents.has(agent.id)) reportError("el alcance contiene una asignación duplicada");
-    authorizedAgents.set(agent.id, agent.name);
-  }
-  const filters = canonicalFilters(input.filters, authorizedAgents);
-
-  const accepted = input.accepted
-    .filter((record) => record.spaceId === input.spaceId && authorizedAgents.has(record.agentAssignmentId))
-    .map(validateAccepted)
-    .filter((record) => {
-      if (record.synthetic !== input.synthetic) reportError("el ledger mezcla la clasificación de demostración y registros reales");
-      return true;
-    })
-    .sort((left, right) => {
-      const sequenceOrder = BigInt(left.sequence) < BigInt(right.sequence) ? -1 : BigInt(left.sequence) > BigInt(right.sequence) ? 1 : 0;
-      return sequenceOrder || left.eventId.localeCompare(right.eventId);
-    });
-
-  const eventIds = new Set<string>();
-  const receiptIds = new Set<string>();
-  const keys = new Set<string>();
-  const localIds = new Set<string>();
-  const sequences = new Set<string>();
-  for (const record of accepted) {
-    if (eventIds.has(record.eventId) || receiptIds.has(record.receiptId) || keys.has(record.idempotencyKey)
-      || localIds.has(record.localActivityId) || sequences.has(record.sequence)) {
-      reportError("el ledger visible contiene IDs o secuencias duplicadas");
-    }
-    eventIds.add(record.eventId);
-    receiptIds.add(record.receiptId);
-    keys.add(record.idempotencyKey);
-    localIds.add(record.localActivityId);
-    sequences.add(record.sequence);
-  }
-
-  const byEvent = new Map(accepted.map((record) => [record.eventId, record]));
-  const fullyLinked = accepted.map((record): LocalReportRow => {
-    // A compensation target outside this exact authorized scope is omitted;
-    // neither its ID nor its existence may leak through this report.
-    const target = record.compensatesEventId ? byEvent.get(record.compensatesEventId) : undefined;
-    if (target && BigInt(target.sequence) >= BigInt(record.sequence)) {
-      reportError("una compensación no apunta a un evento anterior");
-    }
-    return {
-      ...record,
-      compensatesEventId: target?.eventId ?? null,
-      agentName: authorizedAgents.get(record.agentAssignmentId)!,
-      movement: movementFor(record.kind),
-      correctionTargetSequence: target?.sequence ?? null,
-      correctionTargetLocalActivityId: target?.localActivityId ?? null,
-    };
-  });
-
-  const pending = (input.pending ?? [])
-    .filter((record) => record.spaceId === input.spaceId && authorizedAgents.has(record.agentAssignmentId))
-    .map(validatePending)
-    .filter((record) => {
-      if (record.synthetic !== input.synthetic) reportError("los pendientes mezclan demostración y registros reales");
-      return true;
-    })
-    .sort((left, right) => {
-      const ordinalOrder = BigInt(left.enqueueOrdinal) < BigInt(right.enqueueOrdinal) ? -1 : BigInt(left.enqueueOrdinal) > BigInt(right.enqueueOrdinal) ? 1 : 0;
-      return ordinalOrder || left.idempotencyKey.localeCompare(right.idempotencyKey);
-    });
-  const pendingKeys = new Set<string>();
-  const pendingOrdinals = new Set<string>();
-  for (const record of pending) {
-    if (pendingKeys.has(record.idempotencyKey) || pendingOrdinals.has(record.enqueueOrdinal) || keys.has(record.idempotencyKey)) {
-      reportError("los pendientes visibles duplican idempotencia u orden FIFO");
-    }
-    pendingKeys.add(record.idempotencyKey);
-    pendingOrdinals.add(record.enqueueOrdinal);
-  }
-
-  const rows = fullyLinked.filter((record) => matchesFilters(record, filters));
-  const pendingRows = pending.filter((record) => matchesFilters(record, filters)).map((record) => ({
-    ...record,
-    agentName: authorizedAgents.get(record.agentAssignmentId)!,
-  }));
-  const totals = totalsFor(rows);
-  const eventRange = rows.length === 0 ? null : {
-    firstSequence: rows[0].sequence,
-    lastSequence: rows[rows.length - 1].sequence,
-    acceptedEvents: String(rows.length),
-  };
-  const sourceLedgerDigest = await sha256Canonical({
-    protocol_version: LOCAL_REPORT_VERSION,
-    source: "accepted_append_only_economic_ledger",
-    space_id: input.spaceId,
-    synthetic_data: input.synthetic,
-    records: fullyLinked.map((record) => ({
-      spaceId: record.spaceId,
-      eventId: record.eventId,
-      receiptId: record.receiptId,
-      idempotencyKey: record.idempotencyKey,
-      localActivityId: record.localActivityId,
-      sequence: record.sequence,
-      occurredAt: record.occurredAt,
-      acceptedAt: record.acceptedAt,
-      agentAssignmentId: record.agentAssignmentId,
-      confirmerId: record.confirmerId,
-      kind: record.kind,
-      amountClp: record.amountClp,
-      paymentMethod: record.paymentMethod,
-      description: record.description,
-      person: record.person,
-      compensatesEventId: record.compensatesEventId,
-      synthetic: record.synthetic,
-    })),
-  });
-  const logicalDigest = await sha256Canonical({
-    protocol_version: LOCAL_REPORT_VERSION,
-    source_ledger_digest: sourceLedgerDigest,
-    space_id: input.spaceId,
-    synthetic_data: input.synthetic,
-    filters,
-    rows,
-    totals,
-    payment_breakdown: breakdownFor(rows),
-    event_range: eventRange,
-  });
-  return {
-    protocolVersion: LOCAL_REPORT_VERSION,
-    spaceId: input.spaceId,
-    synthetic: input.synthetic,
-    filters,
-    rows,
-    pendingRows,
-    totals,
-    paymentBreakdown: breakdownFor(rows),
-    eventRange,
-    sourceLedgerDigest,
-    logicalDigest,
-  };
+  const prepared = await prepareAuthorizedLedger(input);
+  return projectPreparedLedger(prepared, input.filters, input.execution);
 }
 
 function activityCommand(activity: BrowserActivity, profileId: string): FinancialOutboxItem {
@@ -721,8 +853,13 @@ export function escapeReportCsvField(value: string): string {
 export async function createLocalReportCsvExport(
   report: LocalLedgerReport,
   options: { includeAssignmentFields: boolean; includeConfirmerFields: boolean },
+  execution: LocalReportExecution = {},
 ): Promise<LocalReportCsvExport> {
-  const rows = report.rows.map((row) => {
+  // Join line strings once. Do not keep a second object-shaped copy of the
+  // ledger, and do not concatenate a growing CSV in the hot loop.
+  const lines = [LOCAL_REPORT_CSV_COLUMNS.join(",")];
+  let processed = 0;
+  for (const row of report.rows) {
     const values: Record<(typeof LOCAL_REPORT_CSV_COLUMNS)[number], string> = {
       report_version: LOCAL_REPORT_VERSION,
       synthetic_data: String(report.synthetic),
@@ -745,9 +882,11 @@ export async function createLocalReportCsvExport(
       person: row.person ?? "",
       compensates_event_id: row.compensatesEventId ?? "",
     };
-    return LOCAL_REPORT_CSV_COLUMNS.map((column) => escapeReportCsvField(values[column])).join(",");
-  });
-  const csvContents = [LOCAL_REPORT_CSV_COLUMNS.join(","), ...rows].join("\r\n") + "\r\n";
+    lines.push(LOCAL_REPORT_CSV_COLUMNS.map((column) => escapeReportCsvField(values[column])).join(","));
+    processed += 1;
+    await reportCheckpoint(processed, execution);
+  }
+  const csvContents = `${lines.join("\r\n")}\r\n`;
   const scopeSlug = report.spaceId.slice(0, 8);
   const classification = report.synthetic ? "datos-ficticios-demostracion" : "datos-locales";
   const base = `rutbusiness-informe-local-${classification}-${scopeSlug}-${report.filters.dateStart}-${report.filters.dateEnd}`;

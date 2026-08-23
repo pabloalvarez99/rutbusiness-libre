@@ -583,14 +583,16 @@ export async function createLocalBackup(
   try {
   const snapshot = await readLocalRecoverySnapshot(emptyState);
   const bundle = await buildBundleFromSnapshot(snapshot, profileId, space, createdAt);
-  // The writer passes through its own strict reader before any file is offered.
-  await validateLocalBackup(canonicalStringify(bundle), profileId, space);
+  // Canonicalize once. The writer still passes the same bytes through its
+  // strict reader before any file is offered.
+  const serialized = canonicalStringify(bundle);
+  await validateLocalBackup(serialized, profileId, space);
   const day = createdAt.slice(0, 10);
   const slug = space.name.normalize("NFD").replace(/[\u0300-\u036f]/gu, "").toLocaleLowerCase("es-CL")
     .replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 48) || "espacio";
   return {
     bundle,
-    contents: `${canonicalStringify(bundle)}\n`,
+    contents: `${serialized}\n`,
     filename: `rutbusiness-${slug}-${day}.respaldo-local.json`,
   };
   } finally {

@@ -29,12 +29,19 @@ import { SyncDrainScheduler } from "./sync-scheduler";
 import { LocalUpgradeError } from "./local-migrations";
 import { beginLocalOperation } from "./local-operation";
 import {
+  createLocalDateProjector,
   createLocalReportCsvExport,
-  deriveLocalLedgerReport,
-  localDateForTimestamp,
+  prepareAuthorizedLedger,
+  projectPreparedLedger,
   reportSourceFromBrowserState,
 } from "./local-report";
-import type { LocalLedgerReport, LocalReportRow } from "./local-report";
+import type { LocalLedgerReport, LocalReportRow, PreparedLocalLedger } from "./local-report";
+import {
+  forwardLedgerPage,
+  LEDGER_PAGE_SIZE,
+  newestLedgerPage,
+  newestLedgerPageFor,
+} from "./ledger-pagination";
 import { registerPwaUpgrade } from "./pwa-upgrade";
 import type { PwaUpgradeController, PwaUpgradeState } from "./pwa-upgrade";
 import {
@@ -215,6 +222,9 @@ export function Workbench() {
   const [reportEventType, setReportEventType] = useState<"all" | IntentKind>("all");
   const [reportAgentId, setReportAgentId] = useState<string | null>(null);
   const [reportTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const [reportPage, setReportPage] = useState(0);
+  const [reportPendingPage, setReportPendingPage] = useState(0);
+  const [activityPage, setActivityPage] = useState(0);
   const [receiptFocusActivityId, setReceiptFocusActivityId] = useState<string | null>(null);
   const [upgradeState, setUpgradeState] = useState<PwaUpgradeState>({ phase: "idle", message: "", action: null });
   const [migrationReady, setMigrationReady] = useState(false);
@@ -239,6 +249,13 @@ export function Workbench() {
   const demoTitleRef = useRef<HTMLHeadingElement>(null);
   const demoResetTitleRef = useRef<HTMLHeadingElement>(null);
   const demoEntryRef = useRef<HTMLButtonElement>(null);
+  const preparedLedgerRef = useRef<{
+    activities: Activity[];
+    agents: Agent[];
+    spaceId: string;
+    demoMode: boolean;
+    prepared: PreparedLocalLedger;
+  } | null>(null);
   const applyStoredState = useCallback((stored: PersistedState | null) => {
     setActivities(stored?.activities ?? []);
     setMessages({ ...initialMessages, ...(stored?.messages ?? {}) });
@@ -513,18 +530,49 @@ export function Workbench() {
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
   const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
   const spaceMessages = messages[messageScope] ?? [];
-  const spaceActivities = activities
-    .filter((activity) => activity.spaceId === spaceId && activity.agentAssignmentId === agent?.id)
-    .slice()
-    .reverse();
-  const pendingSync = activities.filter((activity) => !isSyntheticDemoSpace(activity.spaceId) && (activity.syncStatus === "queued" || activity.syncStatus === "error")).length
-    + agentChanges.filter((change) => !isSyntheticDemoSpace(change.spaceId) && (change.syncStatus === "queued" || change.syncStatus === "error")).length;
-  const guidedDemoSaleSaved = activities.some((activity) => activity.spaceId === SYNTHETIC_DEMO_SPACE.id
-    && activity.receipt === SYNTHETIC_DEMO_GUIDED_SALE.receipt);
+  const activityAgentId = agent?.id;
+  const activityHistory = newestLedgerPage(
+    activities,
+    (activity) => activity.spaceId === spaceId && activity.agentAssignmentId === activityAgentId,
+    activityPage,
+  );
+  const spaceActivities = activityHistory.items;
+  const reportLedgerPage = useMemo(
+    () => forwardLedgerPage(localReport?.rows ?? [], reportPage),
+    [localReport, reportPage],
+  );
+  const reportPendingLedgerPage = useMemo(
+    () => forwardLedgerPage(localReport?.pendingRows ?? [], reportPendingPage),
+    [localReport, reportPendingPage],
+  );
+  const reportTimestampFormatter = useMemo(() => new Intl.DateTimeFormat("es-CL", {
+    dateStyle: "medium",
+    timeStyle: "long",
+    timeZone: reportTimeZone,
+  }), [reportTimeZone]);
+  const pendingSync = useMemo(() => {
+    let count = 0;
+    for (const activity of activities) {
+      if (!isSyntheticDemoSpace(activity.spaceId) && (activity.syncStatus === "queued" || activity.syncStatus === "error")) count += 1;
+    }
+    for (const change of agentChanges) {
+      if (!isSyntheticDemoSpace(change.spaceId) && (change.syncStatus === "queued" || change.syncStatus === "error")) count += 1;
+    }
+    return count;
+  }, [activities, agentChanges]);
+  const guidedDemoSaleSaved = useMemo(
+    () => activities.some((activity) => activity.spaceId === SYNTHETIC_DEMO_SPACE.id
+      && activity.receipt === SYNTHETIC_DEMO_GUIDED_SALE.receipt),
+    [activities],
+  );
 
   useEffect(() => {
-    if (!reportOpen) return;
+    if (!reportOpen) {
+      preparedLedgerRef.current = null;
+      return;
+    }
     let active = true;
+    const controller = new AbortController();
     void Promise.resolve().then(async () => {
       if (!active) return;
       if (!reportDateStart || !reportDateEnd) {
@@ -537,34 +585,51 @@ export function Workbench() {
       setReportPhase("loading");
       setReportError(null);
       setLocalReport(null);
+      setReportPage(0);
+      setReportPendingPage(0);
       setReportAnnouncement("Verificando el ledger económico aceptado y sus bindings…");
       try {
         const authorizedAgents = agents
           .filter((candidate) => candidate.spaceId === spaceId)
           .map((candidate) => ({ id: candidate.id, name: candidate.name }));
-        const outbox = await listOutbox();
-        const source = reportSourceFromBrowserState({
-          state: { activities },
-          outbox,
-          spaceId,
-          profileId: demoMode ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY,
-          authorizedAgents,
-          synthetic: demoMode,
-        });
-        const derived = await deriveLocalLedgerReport({
-          spaceId,
-          synthetic: demoMode,
-          authorizedAgents,
-          ...source,
-          filters: {
-            dateStart: reportDateStart,
-            dateEnd: reportDateEnd,
-            timeZone: reportTimeZone,
-            paymentMethod: reportPayment,
-            eventType: reportEventType,
-            agentAssignmentId: reportAgentId,
-          },
-        });
+        const cached = preparedLedgerRef.current;
+        const reusable = cached
+          && cached.activities === activities
+          && cached.agents === agents
+          && cached.spaceId === spaceId
+          && cached.demoMode === demoMode
+          ? cached.prepared
+          : null;
+        let prepared = reusable;
+        if (!prepared) {
+          const outbox = await listOutbox();
+          if (!active) return;
+          const source = reportSourceFromBrowserState({
+            state: { activities },
+            outbox,
+            spaceId,
+            profileId: demoMode ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY,
+            authorizedAgents,
+            synthetic: demoMode,
+          });
+          prepared = await prepareAuthorizedLedger({
+            spaceId,
+            synthetic: demoMode,
+            authorizedAgents,
+            ...source,
+            execution: { signal: controller.signal },
+          });
+          if (!active) return;
+          preparedLedgerRef.current = { activities, agents, spaceId, demoMode, prepared };
+        }
+        const derived = await projectPreparedLedger(prepared, {
+          dateStart: reportDateStart,
+          dateEnd: reportDateEnd,
+          timeZone: reportTimeZone,
+          paymentMethod: reportPayment,
+          eventType: reportEventType,
+          agentAssignmentId: reportAgentId,
+        }, { signal: controller.signal });
         if (!active) return;
         setLocalReport(derived);
         setReportPhase("ready");
@@ -574,7 +639,7 @@ export function Workbench() {
             ? "No hay eventos aceptados con estos filtros. Los registros pendientes se muestran aparte y no entran en los totales."
             : "No hay eventos aceptados ni pendientes visibles con estos filtros.");
       } catch (error) {
-        if (!active) return;
+        if (!active || (error instanceof DOMException && error.name === "AbortError")) return;
         setReportPhase("error");
         setLocalReport(null);
         const message = error instanceof Error ? error.message : "No pudimos verificar el ledger local";
@@ -582,7 +647,7 @@ export function Workbench() {
         setReportAnnouncement("El informe local no está disponible; no se muestran ceros como evidencia.");
       }
     });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [
     reportOpen, reportDateStart, reportDateEnd, reportTimeZone, reportPayment, reportEventType, reportAgentId,
     activities, agents, spaceId, demoMode,
@@ -594,7 +659,7 @@ export function Workbench() {
     const focusTarget = (attempt: number) => {
       if (cancelled) return;
       const target = document.getElementById(`receipt-history-${receiptFocusActivityId}`);
-      if (!target && attempt < 3) {
+      if (!target && attempt < 10) {
         window.setTimeout(() => focusTarget(attempt + 1), 20);
         return;
       }
@@ -744,16 +809,22 @@ export function Workbench() {
     setReportEventType("all");
     setReportAgentId(null);
     const authorized = new Set(agents.filter((candidate) => candidate.spaceId === spaceId).map((candidate) => candidate.id));
-    const dates = activities
-      .filter((activity) => activity.spaceId === spaceId && authorized.has(activity.agentAssignmentId))
-      .flatMap((activity) => {
-        try { return [localDateForTimestamp(activity.createdAt, reportTimeZone)]; }
-        catch { return []; }
-      })
-      .sort();
-    const today = localDateForTimestamp(new Date().toISOString(), reportTimeZone);
-    setReportDateStart(dates[0] ?? today);
-    setReportDateEnd(dates[dates.length - 1] ?? today);
+    const projectLocalDate = createLocalDateProjector(reportTimeZone);
+    let firstDate: string | null = null;
+    let lastDate: string | null = null;
+    for (const activity of activities) {
+      if (activity.spaceId !== spaceId || !authorized.has(activity.agentAssignmentId)) continue;
+      try {
+        const date = projectLocalDate(activity.createdAt);
+        if (firstDate === null || date < firstDate) firstDate = date;
+        if (lastDate === null || date > lastDate) lastDate = date;
+      } catch { /* The strict report will surface a visible source error. */ }
+    }
+    const today = projectLocalDate(new Date().toISOString());
+    setReportDateStart(firstDate ?? today);
+    setReportDateEnd(lastDate ?? today);
+    setReportPage(0);
+    setReportPendingPage(0);
     setReportAnnouncement("Abriendo el informe local y verificando sus registros fuente…");
     setReportOpen(true);
   }
@@ -787,7 +858,7 @@ export function Workbench() {
         includeAssignmentFields: true,
         // Browser v1 does not bind a server confirmer into accepted events.
         includeConfirmerFields: false,
-      });
+      }, { yieldEvery: 250 });
       downloadLocalFile(exported.csvContents, exported.csvFilename, "text/csv;charset=utf-8");
       downloadLocalFile(exported.manifestContents, exported.manifestFilename, "application/json;charset=utf-8");
       setReportAnnouncement(`CSV y manifest descargados. Digest lógico ${localReport.logicalDigest}.`);
@@ -806,6 +877,12 @@ export function Workbench() {
 
   function drillDownToReceipt(target: Pick<LocalReportRow, "agentAssignmentId" | "localActivityId">) {
     restoreReportFocus.current = false;
+    const targetPage = newestLedgerPageFor(
+      activities,
+      (activity) => activity.spaceId === spaceId && activity.agentAssignmentId === target.agentAssignmentId,
+      (activity) => activity.id === target.localActivityId,
+    );
+    setActivityPage(targetPage ?? 0);
     setAgentId(target.agentAssignmentId);
     setReceiptFocusActivityId(target.localActivityId);
     setReportOpen(false);
@@ -909,6 +986,7 @@ export function Workbench() {
     const firstAgent = agents.find((item) => item.spaceId === nextSpaceId);
     setSpaceId(nextSpaceId);
     if (firstAgent) setAgentId(firstAgent.id);
+    setActivityPage(0);
     closeMenu();
     setNotice("Cambiaste de espacio. Sus datos permanecen separados.");
   }
@@ -917,6 +995,7 @@ export function Workbench() {
     if (nextAgentId === agent?.id) { closeMenu(); return; }
     if (draft) { blockContextChange(); return; }
     setAgentId(nextAgentId);
+    setActivityPage(0);
     closeMenu();
     setNotice("Cambiaste de agente. La conversación y sus registros mantienen su asignación original.");
   }
@@ -1075,6 +1154,7 @@ export function Workbench() {
         queuedAt: activity.createdAt,
         ...(demoGeneration ? { demoGeneration } : {}),
       });
+      setActivityPage(0);
       applyStoredState(committed);
       finishProposal(
         demoGeneration
@@ -1392,7 +1472,20 @@ export function Workbench() {
               </>}
             </article>
           ))}
-          {spaceActivities.length === 0 && spaceMessages.length === 1 && (
+          {activityHistory.total > LEDGER_PAGE_SIZE && <nav className="ledger-pagination activity-pagination" aria-label="Páginas del historial de comprobantes">
+            <span role="status" aria-live="polite">Mostrando {activityHistory.start}–{activityHistory.end} de {activityHistory.total} comprobantes, en bloques de hasta {LEDGER_PAGE_SIZE}.</span>
+            <div>
+              <button className="secondary-button" type="button" disabled={activityHistory.page === 0} onClick={() => {
+                setActivityPage((page) => Math.max(0, page - 1));
+                setNotice("Mostrando comprobantes más recientes; el foco permanece en la paginación.");
+              }}>Comprobantes más recientes</button>
+              <button className="secondary-button" type="button" disabled={activityHistory.page + 1 >= activityHistory.pages} onClick={() => {
+                setActivityPage((page) => Math.min(activityHistory.pages - 1, page + 1));
+                setNotice(`Cargando hasta ${LEDGER_PAGE_SIZE} comprobantes anteriores; no se ocultó ni eliminó historial.`);
+              }}>Cargar {LEDGER_PAGE_SIZE} anteriores</button>
+            </div>
+          </nav>}
+          {activityHistory.total === 0 && spaceMessages.length === 1 && (
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
               <h2>¿Qué quieres hacer?</h2>
@@ -1607,15 +1700,20 @@ export function Workbench() {
                 <section className="report-ledger" aria-labelledby="report-ledger-title">
                   <h3 id="report-ledger-title">Detalle cronológico del ledger</h3>
                   <p>El orden estable es la secuencia aceptada; una hora idéntica nunca se desempata por UUID.</p>
-                  <ol>{localReport.rows.map((row) => {
+                  <ol start={reportLedgerPage.start}>{reportLedgerPage.items.map((row, index) => {
                     const correctionTarget = row.correctionTargetLocalActivityId
                       ? activities.find((activity) => activity.id === row.correctionTargetLocalActivityId && activity.spaceId === spaceId)
                       : undefined;
-                    return <li className="report-ledger-row" key={row.eventId}>
+                    return <li
+                      className="report-ledger-row"
+                      key={row.eventId}
+                      aria-posinset={reportLedgerPage.start + index}
+                      aria-setsize={reportLedgerPage.total}
+                    >
                       <header><strong>Secuencia {row.sequence} · {labels[row.kind]} · {formatCanonicalClp(row.amountClp)}</strong><span>{row.movement === "income" ? "Entrada" : row.movement === "outflow" ? "Salida" : "Sin movimiento de caja"}</span></header>
                       <p>{row.description}</p>
                       <dl>
-                        <div><dt>Ocurrencia local</dt><dd>{new Intl.DateTimeFormat("es-CL", { dateStyle: "medium", timeStyle: "long", timeZone: reportTimeZone }).format(new Date(row.occurredAt))}</dd></div>
+                        <div><dt>Ocurrencia local</dt><dd>{reportTimestampFormatter.format(new Date(row.occurredAt))}</dd></div>
                         <div><dt>Medio</dt><dd>{row.paymentMethod ?? "Sin medio: fiado"}</dd></div>
                         <div><dt>Asignación autorizada</dt><dd>{row.agentName} · <code>{row.agentAssignmentId}</code></dd></div>
                         <div><dt>Evento</dt><dd><code>{row.eventId}</code></dd></div>
@@ -1628,6 +1726,23 @@ export function Workbench() {
                       <button className="receipt-link" type="button" onClick={() => drillDownToReceipt(row)}>Ver comprobante e historial inmutable</button>
                     </li>;
                   })}</ol>
+                  {reportLedgerPage.total > LEDGER_PAGE_SIZE && <nav className="ledger-pagination report-pagination" aria-label="Páginas del detalle cronológico">
+                    <span role="status" aria-live="polite">Eventos {reportLedgerPage.start}–{reportLedgerPage.end} de {reportLedgerPage.total}. Página {reportLedgerPage.page + 1} de {reportLedgerPage.pages}.</span>
+                    <div>
+                      <button className="secondary-button" type="button" disabled={reportLedgerPage.page === 0} onClick={() => {
+                        const page = Math.max(0, reportLedgerPage.page - 1);
+                        setReportPage(page);
+                        const next = forwardLedgerPage(localReport.rows, page);
+                        setReportAnnouncement(`Detalle actualizado: eventos ${next.start} a ${next.end} de ${next.total}.`);
+                      }}>Página anterior</button>
+                      <button className="secondary-button" type="button" disabled={reportLedgerPage.page + 1 >= reportLedgerPage.pages} onClick={() => {
+                        const page = Math.min(reportLedgerPage.pages - 1, reportLedgerPage.page + 1);
+                        setReportPage(page);
+                        const next = forwardLedgerPage(localReport.rows, page);
+                        setReportAnnouncement(`Detalle actualizado: eventos ${next.start} a ${next.end} de ${next.total}.`);
+                      }}>Página siguiente</button>
+                    </div>
+                  </nav>}
                 </section>
               </>}
 
@@ -1641,11 +1756,22 @@ export function Workbench() {
               {localReport.pendingRows.length > 0 && <section className="report-pending" aria-labelledby="report-pending-title">
                 <h3 id="report-pending-title">Pendientes locales, fuera de los totales</h3>
                 <p>Estos comandos conservan su orden FIFO, pero todavía no son eventos aceptados. Permisos y presupuestos serán decididos por el kernel; no se exportan como ledger.</p>
-                <ol>{localReport.pendingRows.map((row) => <li key={row.idempotencyKey}>
+                <ol start={reportPendingLedgerPage.start}>{reportPendingLedgerPage.items.map((row, index) => <li
+                  key={row.idempotencyKey}
+                  aria-posinset={reportPendingLedgerPage.start + index}
+                  aria-setsize={reportPendingLedgerPage.total}
+                >
                   <strong>Orden local {row.enqueueOrdinal} · {labels[row.kind]} · {formatCanonicalClp(row.amountClp)}</strong>
                   <span>{row.status === "error" ? `Error de carga: ${row.error}` : "En cola local"} · {row.agentName}</span>
                   <button type="button" onClick={() => drillDownToReceipt(row)}>Ver ficha y comprobante local</button>
                 </li>)}</ol>
+                {reportPendingLedgerPage.total > LEDGER_PAGE_SIZE && <nav className="ledger-pagination report-pagination" aria-label="Páginas de comandos locales pendientes">
+                  <span role="status" aria-live="polite">Pendientes {reportPendingLedgerPage.start}–{reportPendingLedgerPage.end} de {reportPendingLedgerPage.total}.</span>
+                  <div>
+                    <button className="secondary-button" type="button" disabled={reportPendingLedgerPage.page === 0} onClick={() => setReportPendingPage((page) => Math.max(0, page - 1))}>Pendientes anteriores</button>
+                    <button className="secondary-button" type="button" disabled={reportPendingLedgerPage.page + 1 >= reportPendingLedgerPage.pages} onClick={() => setReportPendingPage((page) => Math.min(reportPendingLedgerPage.pages - 1, page + 1))}>Pendientes siguientes</button>
+                  </div>
+                </nav>}
               </section>}
 
               <footer className="report-actions">

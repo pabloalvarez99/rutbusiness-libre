@@ -70,7 +70,7 @@ npm run conformance:full
 - Fallas reproducibles, concurrencia, tiers y reporte de escala: [`docs/conformance.md`](docs/conformance.md).
 - Operación, formato, compatibilidad y recuperación/rollback sin borrado de upgrades y export/restore: [`docs/backup-restore.md`](docs/backup-restore.md).
 - Guion/checklist de evaluación sintética sin telemetría ni datos personales: [`docs/synthetic-evaluation.md`](docs/synthetic-evaluation.md).
-- Fuente, fórmulas, filtros, columnas CSV, digest y límites de Informes: [`docs/local-reports.md`](docs/local-reports.md).
+- Fuente, fórmulas, filtros, columnas CSV, digest, paginación acotada y fixtures sintéticos de escala: [`docs/local-reports.md`](docs/local-reports.md).
 - Activación, roles, migración, límites, prueba y rollback PostgreSQL: [`docs/postgresql.md`](docs/postgresql.md).
 
 ## Desplegar la web en Vercel

@@ -233,6 +233,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .report-pending li span { color: #46514c; }
 .report-actions > div { min-width: 0; margin-top: 16px; display: flex; justify-content: flex-end; gap: 9px; }
 .report-dialog button { max-width: 100%; }
+.ledger-pagination { margin: 18px 0 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); display: grid; gap: 10px; }
+.ledger-pagination > span { color: #46514c; font-size: 13px; line-height: 1.5; }
+.ledger-pagination > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.ledger-pagination button { min-height: 44px; }
+.activity-pagination { width: min(760px, 100%); margin-inline: auto; }
 
 .composer-zone { padding: 0 clamp(20px, 5vw, 72px) 19px; background: linear-gradient(transparent, var(--canvas) 22%); }
 .quick-actions { width: min(760px, 100%); margin: 0 auto 9px; display: flex; flex-wrap: wrap; gap: 7px; }
@@ -300,6 +305,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .report-totals dd { text-align: left; }
   .report-ledger-row > header { align-items: flex-start; flex-direction: column; gap: 4px; }
   .report-actions > div { display: grid; grid-template-columns: 1fr; }
+  .ledger-pagination > div { display: grid; grid-template-columns: 1fr; }
+  .ledger-pagination button { width: 100%; }
   .composer-zone { padding: 0 10px max(8px, env(safe-area-inset-bottom)); }
   .save-status span:last-child { display: none; }
 }
@@ -323,7 +330,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (forced-colors: active) {
-  .report-dialog, .report-filters input, .report-filters select, .report-demo-label, .report-loading, .report-error { border: 2px solid CanvasText; }
+  .report-dialog, .report-filters input, .report-filters select, .report-demo-label, .report-loading, .report-error, .ledger-pagination { border: 2px solid CanvasText; }
   .report-ledger-row, .report-provenance, .report-totals, .report-breakdown, .report-corrections, .report-pending, .report-actions { border-color: CanvasText; }
   .correction-link { border-left-color: LinkText; }
 }

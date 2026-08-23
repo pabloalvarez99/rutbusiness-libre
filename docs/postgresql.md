@@ -78,6 +78,14 @@ Solo se añaden índices para consultas ejercitadas por el corpus/adapter:
 
 Los `PRIMARY KEY`/`UNIQUE` cubren secuencia por espacio, IDs y FKs. No se desactiva RLS para planes de consulta; antes de otro índice debe existir un `EXPLAIN (ANALYZE, BUFFERS)` sobre una consulta real y volumen representativo.
 
+La escala browser-local de 10k/25k no añade índices SQL. `EXPLAIN QUERY PLAN` sobre el schema SQLite append-only ya elige índices existentes:
+
+- `change_feed ... sequence>? ORDER BY sequence` → covering `change_feed_scope_page`;
+- `economic_events` por `(space_id, agent_assignment_id)` → covering `economic_events_scope_order`;
+- replay por clave → unique `commands` `(space_id, agent_assignment_id, idempotency_key)`.
+
+Un índice extra copiaría cada append sin un plan que lo pida. PostgreSQL conserva los mismos predicados bajo `FORCE RLS`.
+
 ## Rollback
 
 Como ningún endpoint usa este adapter, el rollback seguro de activación es dejar de construir `PostgresAdapter` y volver a desplegar el consumidor anterior; la PWA y `/api/v1` no cambian. No borrar tablas ni bajar migraciones durante un incidente. Conservar la base, revocar el login runtime si corresponde y diagnosticar desde una copia. Un rollback de esquema es una operación destructiva que requiere export/backup verificado y aprobación del dueño de datos; no hay script automático de `DROP`.

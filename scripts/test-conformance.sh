@@ -26,7 +26,8 @@ if [[ "$tier" == "local" ]]; then
   # IndexedDB/fallback scheduling, Rust/SQLite chaos, restore, lint, and clippy.
   npm run lint & web_pid=$!
   node --experimental-strip-types --test \
-    tests/contracts-v2.test.ts tests/financial-contract.test.ts tests/offline-sync.test.ts tests/local-report.test.ts & node_pid=$!
+    tests/contracts-v2.test.ts tests/financial-contract.test.ts tests/offline-sync.test.ts \
+    tests/local-report.test.ts tests/ledger-pagination.test.ts tests/large-ledger.test.ts & node_pid=$!
   run_rust_local & rust_pid=$!
   status=0
   wait "$web_pid" || status=1
