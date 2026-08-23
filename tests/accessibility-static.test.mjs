@@ -99,6 +99,12 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.review-hero \{/);
   assert.match(css, /\.proposal \.review-amount \{[^}]*min-height: 56px/s);
   assert.match(css, /\.proposal-actions \{[^}]*position: sticky; bottom: 0/s);
+  assert.match(css, /\.studio-actions \{[^}]*position: sticky; bottom: 0/s);
+  assert.match(css, /\.studio-intro\.hire \{/);
+  assert.match(workbench, /studioIntro\(studioDraft\)/);
+  assert.match(workbench, /htmlFor="studio-name"/);
+  assert.match(workbench, /htmlFor="studio-max-clp"/);
+  assert.match(workbench, /htmlFor="studio-max-commands"/);
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
   assert.match(css, /\.suggest-button \{ min-height: 48px/);
   assert.match(css, /\.empty-examples button \{[^}]*min-height: 44px/s);

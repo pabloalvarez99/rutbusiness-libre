@@ -30,7 +30,7 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.match(html, /Feria del sábado/);
   assert.match(html, /¿Qué quieres hacer\?/);
   assert.match(html, /Antes de guardar algo/);
-  assert.match(html, /Controlar permisos/);
+  assert.match(html, /Ajustar ayudante/);
   assert.match(html, /Informes/);
   assert.match(html, /Informe local del ledger aceptado/);
   assert.match(html, /manifest\.webmanifest/);
@@ -93,8 +93,8 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.match(workbench, /Guardado localmente · carga en cola/);
   assert.match(workbench, /Confirmado por servidor/);
   assert.match(workbench, /Error de sincronización/);
-  assert.match(workbench, /Confirma el alcance/);
-  assert.match(workbench, /Rust comprueba permisos y límites/);
+  assert.match(workbench, /studioConfirmCopy\(studioDraft, space\.name\)/);
+  assert.match(workbench, /studioIntro\(studioDraft\)/);
   assert.match(workbench, /Guardado localmente · aplicación en cola/);
   assert.match(workbench, /Respaldo local/);
   assert.match(workbench, /No está cifrado/);

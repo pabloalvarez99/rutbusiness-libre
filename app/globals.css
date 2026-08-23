@@ -195,18 +195,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .control-button { min-height: 44px; padding: 0 14px; border: 1px solid #91aa9d; border-radius: 11px; background: var(--paper); color: var(--forest); font-size: 13px; font-weight: 800; }
 
 .studio-backdrop { position: fixed; z-index: 50; inset: 0; padding: max(18px, 4vh) 16px; overflow-y: auto; background: rgb(12 27 21 / 62%); display: grid; place-items: start center; }
-.agent-studio { width: min(650px, 100%); padding: 26px; border-radius: 22px 22px 22px 7px; background: var(--paper); box-shadow: 0 28px 90px rgb(0 0 0 / 25%); }
-.studio-head { display: flex; align-items: center; justify-content: space-between; }
-.studio-head h2 { margin: 2px 0 0; font: 500 32px var(--font-serif), serif; letter-spacing: -.035em; }
+.agent-studio { width: min(650px, 100%); padding: 26px; border-radius: 22px 22px 22px 7px; background: var(--paper); box-shadow: 0 28px 90px rgb(0 0 0 / 25%); overflow-wrap: anywhere; }
+.studio-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.studio-head h2 { margin: 2px 0 0; font: 500 clamp(26px, 6vw, 32px)/1.12 var(--font-serif), serif; letter-spacing: -.035em; }
 .studio-intro { margin: 14px 0 20px; color: #46514c; font-size: 14px; line-height: 1.55; }
+.studio-intro.hire { color: var(--ink); font-size: 15px; line-height: 1.5; }
 .studio-name, .budget-fields label { color: #46514c; display: grid; gap: 6px; font-size: 13px; font-weight: 750; }
 .studio-name input, .budget-fields input { min-height: 48px; padding: 0 13px; border: 1px solid #b9b9b0; border-radius: 10px; background: #faf9f5; font-size: 16px; }
+.studio-name small, .budget-fields small { color: #46514c; font-size: 12px; font-weight: 500; line-height: 1.45; }
 .capability-list, .budget-fields { margin: 22px 0 0; padding: 0; border: 0; }
-.capability-list legend, .budget-fields legend { margin-bottom: 10px; font-size: 14px; font-weight: 850; }
+.capability-list legend, .budget-fields legend { margin-bottom: 10px; font-size: 15px; font-weight: 850; }
 .capability-list > label { min-height: 64px; padding: 10px 12px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 12px; }
 .capability-list input { width: 24px; height: 24px; flex: 0 0 auto; accent-color: var(--forest); }
-.capability-list span { display: grid; gap: 3px; font-size: 14px; }
-.capability-list small { color: #46514c; font-size: 12px; font-weight: 500; line-height: 1.45; }
+.capability-list span { min-width: 0; display: grid; gap: 3px; font-size: 16px; font-weight: 800; }
+.capability-list small { color: #46514c; font-size: 13px; font-weight: 500; line-height: 1.45; }
 .budget-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .budget-fields legend { grid-column: 1 / -1; }
 .control-preview { margin-top: 20px; padding: 16px; border: 1px solid #b89b4e; border-radius: 13px; background: #fff9e9; font-size: 14px; line-height: 1.5; }
@@ -348,9 +350,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .proposal-actions .primary-button { min-height: 52px; }
   .agent-studio { padding: 20px 16px; }
   .studio-head h2 { font-size: 28px; }
+  .studio-intro.hire { font-size: 16px; }
+  .studio-name small, .budget-fields small, .capability-list small { font-size: 13px; }
   .budget-fields { grid-template-columns: 1fr; }
   .budget-fields legend { grid-column: auto; }
-  .studio-actions { display: grid; grid-template-columns: 1fr; }
+  .studio-actions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0 2px; background: linear-gradient(rgb(255 254 251 / 0), var(--paper) 28%); display: grid; grid-template-columns: 1fr; }
   .backup-dialog { padding: 20px 16px; }
   .backup-head h2 { font-size: 28px; }
   .backup-step { grid-template-columns: 1fr; }

@@ -41,6 +41,32 @@ import {
 } from "./financial-review";
 import type { ReviewErrors, ReviewField } from "./financial-review";
 import {
+  adjustStudioDraft,
+  agentControlOutbox,
+  CAPABILITY_COPY,
+  hireStudioDraft,
+  parseStudioLimits,
+  roleFor,
+  STUDIO_ADJUST_ENTRY,
+  STUDIO_BUDGET_LEGEND,
+  STUDIO_CANCEL_ACTION,
+  STUDIO_CAPABILITY_LEGEND,
+  STUDIO_CLOSE_LABEL,
+  STUDIO_HIRE_ENTRY,
+  STUDIO_MAX_CLP_HINT,
+  STUDIO_MAX_CLP_LABEL,
+  STUDIO_MAX_COMMANDS_HINT,
+  STUDIO_MAX_COMMANDS_LABEL,
+  STUDIO_NAME_HINT,
+  STUDIO_NAME_LABEL,
+  STUDIO_PREVIEW_ACTION,
+  studioConfirmCopy,
+  studioDraftIssue,
+  studioIntro,
+  studioTitle,
+} from "./agent-studio";
+import type { StudioDraft } from "./agent-studio";
+import {
   CONVERSATION_STARTERS,
   isEmptyConversation,
   summarizeDraft,
@@ -85,7 +111,6 @@ import {
 } from "./synthetic-demo";
 import type { SyntheticDemoSession } from "./synthetic-demo";
 import type {
-  AgentControlOutboxItem,
   Capability,
   ConfirmedCommand,
   DenialReceipt,
@@ -135,7 +160,6 @@ type Activity = {
 type Message = ConversationMessage;
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
 type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; syntheticDemo?: SyntheticDemoSession };
-type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
 type DraftContext = { spaceId: string; assignmentId: string; messageScope: string; demoProposal: boolean };
 
 const spaces: Space[] = [
@@ -147,16 +171,6 @@ const seedAgents: Agent[] = [
   { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: spaces[0].id, capabilities: ["record_credit", "record_payments"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
   { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Ventas y gastos", spaceId: spaces[1].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
 ];
-const capabilityCopy: Array<{ id: Capability; title: string; detail: string }> = [
-  { id: "record_sales", title: "Anotar ventas", detail: "Puede guardar ventas confirmadas por ti." },
-  { id: "record_credit", title: "Anotar fiados", detail: "Puede registrar quién queda debiendo." },
-  { id: "record_payments", title: "Anotar abonos", detail: "Puede descontar pagos de una persona." },
-  { id: "record_expenses", title: "Anotar gastos", detail: "Puede guardar salidas de dinero confirmadas." },
-];
-function roleFor(capabilities: Capability[]) {
-  if (capabilities.length === 0) return "Sin permisos para registrar";
-  return capabilityCopy.filter((item) => capabilities.includes(item.id)).map((item) => item.title.replace("Anotar ", "")).join(" y ");
-}
 const CONFIRMED_BY = "0195f000-0000-7000-8000-000000000201";
 const configuredApiBase = process.env.NEXT_PUBLIC_SYNC_API_URL?.trim();
 const API_BASE = configuredApiBase
@@ -1270,16 +1284,7 @@ export function Workbench() {
     }
     if (draft) { blockContextChange(); return; }
     studioReturnFocus.current = menuOpen ? menuTriggerRef.current : document.activeElement as HTMLElement | null;
-    const selected = existing;
-    setStudioDraft(selected ? {
-      id: selected.id,
-      name: selected.name,
-      capabilities: [...selected.capabilities],
-      maxCommandClp: String(selected.maxCommandClp),
-      maxCommands: String(selected.maxCommands),
-    } : {
-      id: id(), name: "", capabilities: [], maxCommandClp: "100000", maxCommands: "20",
-    });
+    setStudioDraft(existing ? adjustStudioDraft(existing) : hireStudioDraft(id()));
     setStudioConfirming(false);
     setStudioOpen(true);
     setMenuOpen(false);
@@ -1303,24 +1308,18 @@ export function Workbench() {
   }
 
   function previewControl() {
-    if (!studioDraft?.name.trim()) { setNotice("Ponle un nombre a esta asignación"); return; }
-    const maxCommandResult = parseClpInput(studioDraft.maxCommandClp);
-    const maxCommands = /^[1-9][0-9]*$/u.test(studioDraft.maxCommands) ? Number(studioDraft.maxCommands) : 0;
-    if (!maxCommandResult.ok) { setNotice(`Máximo por registro: ${maxCommandResult.error}`); return; }
-    if (!Number.isSafeInteger(maxCommands) || maxCommands <= 0) {
-      setNotice("El número total de registros debe ser un entero mayor que cero");
-      return;
-    }
+    if (!studioDraft) return;
+    const issue = studioDraftIssue(studioDraft);
+    if (issue) { setNotice(issue.error); return; }
     setStudioConfirming(true);
-    setNotice("Revisión de permisos y límites lista para confirmar.");
+    setNotice("Revisa si lo dejarías así.");
   }
 
   async function applyControl() {
     if (!studioDraft || !studioConfirming || saving) return;
-    const maxCommandResult = parseClpInput(studioDraft.maxCommandClp);
-    const maxCommands = Number(studioDraft.maxCommands);
-    if (!maxCommandResult.ok || !Number.isSafeInteger(maxCommands) || maxCommands <= 0) return;
-    const maxCommandClp = maxCommandResult.amount;
+    const limits = parseStudioLimits(studioDraft.maxCommandClp, studioDraft.maxCommands);
+    if (!studioDraft.name.trim() || !limits.ok) return;
+    const { maxCommandClp, maxCommands } = limits;
     const changeId = id();
     const nextAgent: Agent = {
       id: studioDraft.id,
@@ -1341,32 +1340,27 @@ export function Workbench() {
       ...messages,
       [newScope]: [{ id: id(), from: "agent" as const, authorName: nextAgent.name, body: `Esta conversación y mis recuerdos pertenecen solo a “${nextAgent.name}” dentro de “${space.name}”.` }],
     };
-    const outbox: AgentControlOutboxItem = {
-      kind: "agent_control",
-      id: changeId,
+    const outbox = agentControlOutbox({
+      changeId,
       spaceId,
       assignmentId: nextAgent.id,
+      confirmedBy: CONFIRMED_BY,
+      displayName: nextAgent.name,
+      capabilities: nextAgent.capabilities,
+      maxCommandClp,
+      maxCommands,
       queuedAt: new Date().toISOString(),
-      command: {
-        idempotency_key: changeId,
-        space_id: spaceId,
-        agent_assignment_id: nextAgent.id,
-        confirmed_by: CONFIRMED_BY,
-        display_name: nextAgent.name,
-        capabilities: nextAgent.capabilities,
-        budget: { max_command_clp: maxCommandClp, max_commands: maxCommands },
-      },
-    };
+    });
     setSaving(true);
     try {
       const committed = await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
       applyStoredState(committed);
       setAgentId(nextAgent.id);
       closeStudio();
-      setNotice(online ? "Control guardado localmente · aplicación en cola para el servidor." : "Control guardado localmente · se aplicará en el servidor cuando vuelva internet.");
+      setNotice(online ? "Límites guardados en este dispositivo · quedan en cola para el servidor." : "Límites guardados en este dispositivo · se aplican en el servidor cuando vuelva internet.");
       if (online) void synchronize();
     } catch {
-      setNotice("No se guardó el control. Revisa el almacenamiento local y vuelve a intentar.");
+      setNotice("No se guardaron los límites. Revisa el almacenamiento local y vuelve a intentar.");
     } finally {
       setSaving(false);
     }
@@ -1397,7 +1391,7 @@ export function Workbench() {
   }
 
   const reviewAmount = draft ? parseClpInput(draft.amount) : null;
-  const studioMaxAmount = studioDraft ? parseClpInput(studioDraft.maxCommandClp) : null;
+  const studioConfirm = studioDraft ? studioConfirmCopy(studioDraft, space.name) : null;
   const kindFeedback = draft ? draftErrors.kind ?? draft.kindIssue : undefined;
   const amountFeedback = draft
     ? draftErrors.amount ?? draft.amountIssue ?? (draft.amount && reviewAmount && !reviewAmount.ok ? reviewAmount.error : undefined)
@@ -1453,7 +1447,7 @@ export function Workbench() {
               </button>
             );
           })}
-          {!demoMode && <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> Crear asignación</button>}
+          {!demoMode && <button className="side-item quiet" type="button" onClick={() => openStudio(null)}><span aria-hidden="true">＋</span> {STUDIO_HIRE_ENTRY}</button>}
         </div>
         <div className="backup-entry">
           {!demoMode && syntheticDemo && <button className="side-item quiet demo-resume" type="button" onClick={() => void enterSyntheticDemo()}>
@@ -1489,7 +1483,7 @@ export function Workbench() {
           </button>
           {demoMode
             ? <button className="profile demo-mobile-exit" type="button" onClick={exitSyntheticDemo} aria-label="Salir de la demostración">×</button>
-            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>
+            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`${STUDIO_ADJUST_ENTRY}: ${agent?.name ?? "este ayudante"}`}>
                 {/* Drawn inline: an emoji cog renders in the system colour font and reads as a placeholder. */}
                 <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                   <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3" />
@@ -1500,7 +1494,7 @@ export function Workbench() {
 
         <header className="conversation-head">
           <div><p className="eyebrow">{space.kind} · {agent?.role}</p><h1 id="page-title">{agent?.name}</h1></div>
-          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && <button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>Controlar permisos</button>}</div>
+          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && <button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>{STUDIO_ADJUST_ENTRY}</button>}</div>
         </header>
 
         <div className="thread" ref={threadRef}>
@@ -1713,7 +1707,7 @@ export function Workbench() {
             {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => {
               const allowed = agent?.capabilities.includes(requiredCapability[kind]) ?? false;
               const unavailable = !allowed || Boolean(draft);
-              const reason = !allowed ? demoMode ? "está fuera de esta demostración acotada" : "requiere activarlo en Control de agentes" : "termina primero la ficha abierta";
+              const reason = !allowed ? demoMode ? "está fuera de esta demostración acotada" : "requiere permitirlo en este ayudante" : "termina primero la ficha abierta";
               return <button key={kind} type="button" disabled={unavailable} aria-label={unavailable ? `${labels[kind]} no disponible: ${reason}` : `Crear ficha de ${labels[kind].toLocaleLowerCase("es-CL")}`} onClick={(event) => propose(emptyDraft(kind), event.currentTarget)}>＋ {labels[kind]}</button>;
             })}
           </div>
@@ -1752,31 +1746,40 @@ export function Workbench() {
         <div className="studio-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeStudio(); }}>
           <section className="agent-studio" role="dialog" aria-modal="true" aria-labelledby="studio-title" aria-describedby="studio-intro">
             <header className="studio-head">
-              <div><p className="eyebrow">{space.name}</p><h2 id="studio-title">Control de agentes</h2></div>
-              <button ref={studioCloseRef} className="icon-button" type="button" aria-label="Cerrar Control de agentes" onClick={closeStudio}>×</button>
+              <div><p className="eyebrow">{space.name}</p><h2 id="studio-title">{studioTitle(studioDraft)}</h2></div>
+              <button ref={studioCloseRef} className="icon-button" type="button" aria-label={STUDIO_CLOSE_LABEL} onClick={closeStudio}>×</button>
             </header>
-            <p className="studio-intro" id="studio-intro">Esta asignación solo vive en este espacio. Tú eliges qué puede proponer; Rust comprueba permisos y límites antes de guardar cada registro.</p>
-            <label className="studio-name">Nombre de esta asignación<input value={studioDraft.name} onChange={(event) => { setStudioDraft({ ...studioDraft, name: event.target.value }); setStudioConfirming(false); }} /></label>
+            <p className={`studio-intro ${studioDraft.mode}`} id="studio-intro">{studioIntro(studioDraft)}</p>
+            <label className="studio-name" htmlFor="studio-name">{STUDIO_NAME_LABEL}
+              <input id="studio-name" value={studioDraft.name} autoComplete="off" placeholder="Por ejemplo, Cobranzas" aria-describedby="studio-name-hint" onChange={(event) => { setStudioDraft({ ...studioDraft, name: event.target.value }); setStudioConfirming(false); }} />
+              <small id="studio-name-hint">{STUDIO_NAME_HINT}</small>
+            </label>
             <fieldset className="capability-list">
-              <legend>¿Qué puede registrar?</legend>
-              {capabilityCopy.map((capability) => (
-                <label key={capability.id}>
-                  <input type="checkbox" aria-label={capability.title} checked={studioDraft.capabilities.includes(capability.id)} onChange={() => toggleCapability(capability.id)} />
-                  <span><strong>{capability.title}</strong><small>{capability.detail}</small></span>
+              <legend>{STUDIO_CAPABILITY_LEGEND}</legend>
+              {CAPABILITY_COPY.map((capability) => (
+                <label key={capability.id} htmlFor={`studio-can-${capability.title.toLocaleLowerCase("es-CL")}`}>
+                  <input id={`studio-can-${capability.title.toLocaleLowerCase("es-CL")}`} type="checkbox" checked={studioDraft.capabilities.includes(capability.id)} onChange={() => toggleCapability(capability.id)} />
+                  <span>{capability.title}<small>{capability.detail}</small></span>
                 </label>
               ))}
             </fieldset>
             <fieldset className="budget-fields">
-              <legend>Límites claros</legend>
-              <label>Máximo por cada registro (pesos)<input inputMode="numeric" value={studioDraft.maxCommandClp} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommandClp: event.target.value }); setStudioConfirming(false); }} /></label>
-              <label>Número total de registros<input inputMode="numeric" value={studioDraft.maxCommands} onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value }); setStudioConfirming(false); }} /></label>
+              <legend>{STUDIO_BUDGET_LEGEND}</legend>
+              <label htmlFor="studio-max-clp">{STUDIO_MAX_CLP_LABEL}
+                <input id="studio-max-clp" inputMode="numeric" value={studioDraft.maxCommandClp} aria-describedby="studio-max-clp-hint" onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommandClp: event.target.value }); setStudioConfirming(false); }} />
+                <small id="studio-max-clp-hint">{STUDIO_MAX_CLP_HINT}</small>
+              </label>
+              <label htmlFor="studio-max-commands">{STUDIO_MAX_COMMANDS_LABEL}
+                <input id="studio-max-commands" inputMode="numeric" value={studioDraft.maxCommands} aria-describedby="studio-max-commands-hint" onChange={(event) => { setStudioDraft({ ...studioDraft, maxCommands: event.target.value }); setStudioConfirming(false); }} />
+                <small id="studio-max-commands-hint">{STUDIO_MAX_COMMANDS_HINT}</small>
+              </label>
             </fieldset>
-            {studioConfirming && (
+            {studioConfirming && studioConfirm && (
               <section className="control-preview">
-                <strong>Confirma el alcance</strong>
-                <p>“{studioDraft.name.trim()}” podrá {studioDraft.capabilities.length ? roleFor(studioDraft.capabilities).toLocaleLowerCase("es-CL") : "conversar, pero no registrar movimientos"} solo en “{space.name}”.</p>
-                <p>Cada registro tendrá un máximo de {studioMaxAmount?.ok ? formatClp(studioMaxAmount.amount) : "un monto válido"}; después de {studioDraft.maxCommands} registros, el kernel negará el siguiente con un recibo.</p>
-                <p className="warning-copy">Quitar una opción revoca el permiso para todo comando nuevo, incluso si el cambio ocurre después de trabajar offline.</p>
+                <strong>{studioConfirm.title}</strong>
+                <p>{studioConfirm.summary}</p>
+                <p>{studioConfirm.bounds}</p>
+                {studioConfirm.revoke && <p className="warning-copy">{studioConfirm.revoke}</p>}
               </section>
             )}
             {agentChanges.filter((change) => change.spaceId === spaceId && change.assignmentId === studioDraft.id).slice(-2).map((change) => (
@@ -1785,10 +1788,10 @@ export function Workbench() {
               </p>
             ))}
             <footer className="studio-actions">
-              <button className="secondary-button" type="button" onClick={closeStudio}>Volver sin cambios</button>
-              {studioConfirming
-                ? <button className="primary-button" type="button" disabled={saving} onClick={() => void applyControl()}>{saving ? "Guardando…" : "Confirmar permisos y límites"}</button>
-                : <button className="primary-button" type="button" onClick={previewControl}>Revisar antes de aplicar</button>}
+              <button className="secondary-button" type="button" onClick={closeStudio}>{STUDIO_CANCEL_ACTION}</button>
+              {studioConfirming && studioConfirm
+                ? <button className="primary-button" type="button" disabled={saving} onClick={() => void applyControl()}>{saving ? "Guardando…" : studioConfirm.action}</button>
+                : <button className="primary-button" type="button" onClick={previewControl}>{STUDIO_PREVIEW_ACTION}</button>}
             </footer>
           </section>
         </div>
