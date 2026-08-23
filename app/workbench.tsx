@@ -13,6 +13,7 @@ import {
   markAgentControlError,
   markOutboxError,
   markSyntheticDemoBackupExported,
+  persistLocalState,
   resetSyntheticDemo,
 } from "./local-store";
 import { agentScopeKey } from "./agent-scope";
@@ -73,6 +74,34 @@ import {
   threadEntries,
 } from "./conversation";
 import type { ConversationMessage } from "./conversation";
+import {
+  activitiesInSpace,
+  agentsInSpace,
+  blockedSpaceChangeNotice,
+  catalogSpaces,
+  emptySpaceDraft,
+  enteredSpaceNotice,
+  extraSpaces,
+  messagesInSpace,
+  SEED_SPACES,
+  SPACE_ACTIVE_EYEBROW,
+  SPACE_CREATE_ACTION,
+  SPACE_CREATE_CANCEL,
+  SPACE_CREATE_ENTRY,
+  SPACE_CREATE_INTRO,
+  SPACE_EMPTY_HINT,
+  SPACE_HERE_LABEL,
+  SPACE_KIND_COPY,
+  SPACE_KIND_LEGEND,
+  SPACE_LIST_LABEL,
+  SPACE_NAME_HINT,
+  SPACE_NAME_LABEL,
+  spaceDraftIssue,
+  spaceFromDraft,
+  spaceKindLabel,
+  visibleSpacesFor,
+} from "./spaces";
+import type { Space, SpaceDraft } from "./spaces";
 import { SyncDrainScheduler } from "./sync-scheduler";
 import { LocalUpgradeError } from "./local-migrations";
 import { beginLocalOperation } from "./local-operation";
@@ -118,7 +147,6 @@ import type {
   PaymentMethod,
   SyncAck,
 } from "./sync-contract";
-type Space = { id: string; name: string; kind: "negocio" | "proyecto" };
 type SyncState = "queued" | "confirmed" | "error" | "denied";
 type Agent = {
   id: string;
@@ -159,17 +187,13 @@ type Activity = {
 };
 type Message = ConversationMessage;
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
-type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; syntheticDemo?: SyntheticDemoSession };
+type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; spaces?: Space[]; syntheticDemo?: SyntheticDemoSession };
 type DraftContext = { spaceId: string; assignmentId: string; messageScope: string; demoProposal: boolean };
 
-const spaces: Space[] = [
-  { id: "0195f000-0000-7000-8000-000000000001", name: "Feria del sábado", kind: "negocio" },
-  { id: "0195f000-0000-7000-8000-000000000002", name: "Taller de costuras", kind: "proyecto" },
-];
 const seedAgents: Agent[] = [
-  { id: "0195f000-0000-7000-8000-000000000101", name: "Mi ayudante", role: "Ventas y gastos", spaceId: spaces[0].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
-  { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: spaces[0].id, capabilities: ["record_credit", "record_payments"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
-  { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Ventas y gastos", spaceId: spaces[1].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
+  { id: "0195f000-0000-7000-8000-000000000101", name: "Mi ayudante", role: "Ventas y gastos", spaceId: SEED_SPACES[0].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
+  { id: "0195f000-0000-7000-8000-000000000102", name: "Cobranzas", role: "Fiados y abonos", spaceId: SEED_SPACES[0].id, capabilities: ["record_credit", "record_payments"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
+  { id: "0195f000-0000-7000-8000-000000000103", name: "Ayudante del taller", role: "Ventas y gastos", spaceId: SEED_SPACES[1].id, capabilities: ["record_sales", "record_expenses"], maxCommandClp: 500_000, maxCommands: 100, syncStatus: "confirmed" },
 ];
 const CONFIRMED_BY = "0195f000-0000-7000-8000-000000000201";
 const configuredApiBase = process.env.NEXT_PUBLIC_SYNC_API_URL?.trim();
@@ -182,9 +206,9 @@ const requiredCapability: Record<IntentKind, Capability> = {
   sale: "record_sales", credit: "record_credit", payment: "record_payments", expense: "record_expenses",
 };
 const initialMessages: Record<string, Message[]> = {
-  [agentScopeKey(spaces[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", authorName: "Mi ayudante", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
-  [agentScopeKey(spaces[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", authorName: "Cobranzas", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
-  [agentScopeKey(spaces[1].id, seedAgents[2].id)]: [{ id: "welcome-taller", from: "agent", authorName: "Ayudante del taller", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
+  [agentScopeKey(SEED_SPACES[0].id, seedAgents[0].id)]: [{ id: "welcome-feria", from: "agent", authorName: "Mi ayudante", body: "Hola, María. Cuéntame qué pasó en la feria y lo ordenamos juntas." }],
+  [agentScopeKey(SEED_SPACES[0].id, seedAgents[1].id)]: [{ id: "welcome-cobros", from: "agent", authorName: "Cobranzas", body: "Solo recordaré lo que conversemos para cobranzas dentro de esta asignación." }],
+  [agentScopeKey(SEED_SPACES[1].id, seedAgents[2].id)]: [{ id: "welcome-taller", from: "agent", authorName: "Ayudante del taller", body: "Este espacio está separado de la feria. Aquí podemos llevar pedidos y gastos del taller." }],
 };
 
 function id() {
@@ -206,7 +230,11 @@ function emptyDraft(kind: IntentKind): Draft {
 }
 
 export function Workbench() {
-  const [spaceId, setSpaceId] = useState(spaces[0].id);
+  const [spaceId, setSpaceId] = useState(SEED_SPACES[0].id);
+  const spaceIdRef = useRef(spaceId);
+  const [spaceCatalog, setSpaceCatalog] = useState<Space[]>(() => catalogSpaces());
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [spaceDraft, setSpaceDraft] = useState<SpaceDraft | null>(null);
   const [agentId, setAgentId] = useState(seedAgents[0].id);
   const [agents, setAgents] = useState<Agent[]>(seedAgents);
   const [agentChanges, setAgentChanges] = useState<AgentChange[]>([]);
@@ -291,16 +319,9 @@ export function Workbench() {
     for (const candidate of stored?.agents ?? []) byScope.set(`${candidate.spaceId}:${candidate.id}`, candidate);
     setAgents([...byScope.values()]);
     setAgentChanges(stored?.agentChanges ?? []);
+    setSpaceCatalog(catalogSpaces(stored?.spaces));
     setSyntheticDemo(stored?.syntheticDemo ?? null);
-    if (isSyntheticDemoSpace(spaceId) && !stored?.syntheticDemo) {
-      setSpaceId(spaces[0].id);
-      setAgentId(seedAgents[0].id);
-      setDraft(null);
-      setDraftContext(null);
-      setDemoResetConfirming(false);
-      setNotice("La demostración fue restablecida en otra pestaña. Los demás espacios no cambiaron.");
-    }
-  }, [spaceId]);
+  }, []);
 
   const runSyncPass = useCallback(async ({ renew }: { renew(): Promise<boolean> }) => {
     if (!API_BASE) return;
@@ -365,7 +386,7 @@ export function Workbench() {
     applyStoredState(stored);
     let reconciliationDiverged = false;
     let reconciliationFailed = false;
-    for (const candidate of spaces) {
+    for (const candidate of SEED_SPACES) {
       const accepted = (stored?.activities ?? [])
         .filter((activity) => activity.spaceId === candidate.id && activity.syncStatus === "confirmed")
         .sort((left, right) => (left.remoteSequence ?? 0) - (right.remoteSequence ?? 0))
@@ -414,8 +435,12 @@ export function Workbench() {
     runPass: runSyncPass,
   }), [runSyncPass]);
 
+  useEffect(() => {
+    spaceIdRef.current = spaceId;
+  }, [spaceId]);
+
   const synchronize = useCallback(async () => {
-    if (isSyntheticDemoSpace(spaceId)) {
+    if (isSyntheticDemoSpace(spaceIdRef.current)) {
       setNotice("Demostración local: estos datos ficticios no se envían por red.");
       return;
     }
@@ -427,7 +452,7 @@ export function Workbench() {
     await scheduler.request().catch((error) => {
       setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. La cola local permanece durable.`);
     });
-  }, [scheduler, spaceId]);
+  }, [scheduler]);
 
   useEffect(() => {
     let active = true;
@@ -463,7 +488,16 @@ export function Workbench() {
     const channel = "BroadcastChannel" in window ? new BroadcastChannel(LOCAL_CHANGE_CHANNEL) : null;
     if (channel) channel.onmessage = (event: MessageEvent<unknown>) => {
       void loadLocalState<PersistedState>().then((stored) => {
-        if (active) applyStoredState(stored);
+        if (!active) return;
+        applyStoredState(stored);
+        if (isSyntheticDemoSpace(spaceIdRef.current) && !stored?.syntheticDemo) {
+          setSpaceId(SEED_SPACES[0].id);
+          setAgentId(seedAgents[0].id);
+          setDraft(null);
+          setDraftContext(null);
+          setDemoResetConfirming(false);
+          setNotice("La demostración fue restablecida en otra pestaña. Los demás espacios no cambiaron.");
+        }
       });
       const message = event.data;
       if (navigator.onLine && message && typeof message === "object" && "type" in message && message.type === "enqueue") void synchronize();
@@ -552,15 +586,16 @@ export function Workbench() {
   }, [menuOpen, studioOpen, backupOpen, backupBusy, reportOpen, reportExporting]);
 
   const demoMode = isSyntheticDemoSpace(spaceId) && syntheticDemo !== null;
-  const space = demoMode ? SYNTHETIC_DEMO_SPACE : spaces.find((item) => item.id === spaceId) ?? spaces[0];
-  const visibleSpaces: readonly Space[] = demoMode ? [SYNTHETIC_DEMO_SPACE] : spaces;
-  const availableAgents = agents.filter((agent) => agent.spaceId === space.id);
+  const space = demoMode ? SYNTHETIC_DEMO_SPACE : spaceCatalog.find((item) => item.id === spaceId) ?? SEED_SPACES[0];
+  const visibleSpaces = visibleSpacesFor(spaceCatalog, demoMode, SYNTHETIC_DEMO_SPACE);
+  const availableAgents = agentsInSpace(agents, space.id);
   const agent = availableAgents.find((item) => item.id === agentId) ?? availableAgents[0];
-  const messageScope = agentScopeKey(spaceId, agent?.id ?? agentId);
-  const spaceMessages = messages[messageScope] ?? [];
+  const messageScope = agent ? agentScopeKey(space.id, agent.id) : "";
+  const spaceMessages = messagesInSpace(messages, space.id, agent?.id);
   const activityAgentId = agent?.id;
+  const scopedLedger = activitiesInSpace(activities, spaceId, activityAgentId);
   const activityHistory = newestLedgerPage(
-    activities,
+    scopedLedger,
     (activity) => activity.spaceId === spaceId && activity.agentAssignmentId === activityAgentId,
     activityPage,
   );
@@ -716,7 +751,7 @@ export function Workbench() {
   }
 
   function blockContextChange() {
-    setNotice("No se cambió de espacio ni de agente. Guarda o cancela la ficha abierta primero.");
+    setNotice(blockedSpaceChangeNotice());
     setMenuOpen(false);
     focusProposal();
   }
@@ -727,7 +762,16 @@ export function Workbench() {
   }
 
   function currentLocalState(): PersistedState {
-    return { activities, messages, agents, agentChanges, ...(syntheticDemo ? { syntheticDemo } : {}) };
+    const extras = extraSpaces(spaceCatalog);
+    return {
+      activities, messages, agents, agentChanges,
+      ...(extras.length ? { spaces: extras } : {}),
+      ...(syntheticDemo ? { syntheticDemo } : {}),
+    };
+  }
+
+  function stateWith(overrides: Partial<PersistedState>): PersistedState {
+    return { ...currentLocalState(), ...overrides };
   }
 
   async function enterSyntheticDemo() {
@@ -756,7 +800,7 @@ export function Workbench() {
 
   function exitSyntheticDemo() {
     if (!demoMode) return;
-    setSpaceId(spaces[0].id);
+    setSpaceId(SEED_SPACES[0].id);
     setAgentId(seedAgents[0].id);
     setDraft(null);
     setDraftContext(null);
@@ -797,7 +841,7 @@ export function Workbench() {
       }
       const stored = await loadLocalState<PersistedState>();
       applyStoredState(stored);
-      setSpaceId(spaces[0].id);
+      setSpaceId(SEED_SPACES[0].id);
       setAgentId(seedAgents[0].id);
       setDraft(null);
       setDraftContext(null);
@@ -1003,8 +1047,22 @@ export function Workbench() {
       });
       const stored = await loadLocalState<PersistedState>();
       applyStoredState(stored);
-      const firstRestoredAgent = stored?.agents.find((candidate) => candidate.spaceId === spaceId);
-      if (firstRestoredAgent) setAgentId(firstRestoredAgent.id);
+      const restoredSpace = backupCandidate.bundle.space;
+      const nextCatalog = catalogSpaces(stored?.spaces, isSyntheticDemoSpace(restoredSpace.id) ? [] : [restoredSpace]);
+      setSpaceCatalog(nextCatalog);
+      setSpaceId(restoredSpace.id);
+      const firstRestoredAgent = stored?.agents.find((candidate) => candidate.spaceId === restoredSpace.id);
+      setAgentId(firstRestoredAgent?.id ?? "");
+      if (extraSpaces(nextCatalog).length) {
+        await persistLocalState({
+          activities: stored?.activities ?? [],
+          messages: stored?.messages ?? initialMessages,
+          agents: stored?.agents ?? seedAgents,
+          agentChanges: stored?.agentChanges ?? [],
+          spaces: extraSpaces(nextCatalog),
+          ...(stored?.syntheticDemo ? { syntheticDemo: stored.syntheticDemo } : {}),
+        }).catch(() => undefined);
+      }
       setBackupSucceeded(true);
       setBackupConfirmed(false);
       setBackupTargetEmpty(false);
@@ -1022,13 +1080,52 @@ export function Workbench() {
   function changeSpace(nextSpaceId: string) {
     if (nextSpaceId === spaceId) { closeMenu(); return; }
     if (draft) { blockContextChange(); return; }
-    const firstAgent = agents.find((item) => item.spaceId === nextSpaceId);
+    const nextSpace = visibleSpaces.find((item) => item.id === nextSpaceId);
+    const firstAgent = agentsInSpace(agents, nextSpaceId)[0];
     dispatchSuggest({ type: "dismissed" });
+    setCreatingSpace(false);
+    setSpaceDraft(null);
     setSpaceId(nextSpaceId);
-    if (firstAgent) setAgentId(firstAgent.id);
+    setAgentId(firstAgent?.id ?? "");
     setActivityPage(0);
     closeMenu();
-    setNotice("Cambiaste de espacio. Sus datos permanecen separados.");
+    setNotice(enteredSpaceNotice(nextSpace?.name ?? spaceKindLabel("negocio")));
+  }
+
+  function beginCreateSpace() {
+    if (demoMode) return;
+    if (draft) { blockContextChange(); return; }
+    setCreatingSpace(true);
+    setSpaceDraft(emptySpaceDraft());
+  }
+
+  async function confirmCreateSpace() {
+    if (demoMode || !spaceDraft || saving) return;
+    if (draft) { blockContextChange(); return; }
+    const issue = spaceDraftIssue(spaceDraft);
+    if (issue) { setNotice(issue.error); return; }
+    const created = spaceFromDraft(spaceDraft, id());
+    const nextCatalog = catalogSpaces(spaceCatalog, [created]);
+    const extras = extraSpaces(nextCatalog);
+    dispatchSuggest({ type: "dismissed" });
+    setSpaceCatalog(nextCatalog);
+    setSpaceId(created.id);
+    setAgentId("");
+    setActivityPage(0);
+    setCreatingSpace(false);
+    setSpaceDraft(null);
+    closeMenu();
+    setNotice(enteredSpaceNotice(created.name, true));
+    void persistLocalState({
+      activities,
+      messages,
+      agents,
+      agentChanges,
+      spaces: extras,
+      ...(syntheticDemo ? { syntheticDemo } : {}),
+    }).catch(() => {
+      setNotice("Entraste al espacio en esta pantalla, pero no quedó guardado en el dispositivo.");
+    });
   }
 
   function changeAgent(nextAgentId: string) {
@@ -1245,10 +1342,9 @@ export function Workbench() {
       confirmed_by: demoGeneration ? SYNTHETIC_DEMO_PROFILE.id : CONFIRMED_BY,
     };
     try {
-      const committed = await enqueueLocalChange<PersistedState>({
-        activities: nextActivities, messages: nextMessages, agents, agentChanges,
-        ...(syntheticDemo ? { syntheticDemo } : {}),
-      }, {
+      const committed = await enqueueLocalChange<PersistedState>(stateWith({
+        activities: nextActivities, messages: nextMessages,
+      }), {
         kind: "financial",
         id: receipt,
         spaceId: draftContext.spaceId,
@@ -1353,7 +1449,9 @@ export function Workbench() {
     });
     setSaving(true);
     try {
-      const committed = await enqueueLocalChange<PersistedState>({ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges }, outbox);
+      const committed = await enqueueLocalChange<PersistedState>(stateWith({
+        messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges,
+      }), outbox);
       applyStoredState(committed);
       setAgentId(nextAgent.id);
       closeStudio();
@@ -1425,17 +1523,76 @@ export function Workbench() {
           <div className="brand" id="sidebar-title"><span className="brand-mark" aria-hidden="true">R</span><span>Espacios y agentes</span></div>
           <button ref={menuCloseRef} className="icon-button sidebar-close" type="button" aria-label="Cerrar espacios y agentes" onClick={closeMenu}>×</button>
         </div>
-        <div className="space-picker"><span><small>ESPACIO ACTIVO</small><strong>{space.name}</strong></span></div>
-        <div className="side-section">
-          <p>ESPACIOS</p>
+        <div className="space-picker">
+          <span>
+            <small>{SPACE_ACTIVE_EYEBROW}</small>
+            <strong>{space.name}</strong>
+            <em>{spaceKindLabel(space.kind)}</em>
+          </span>
+        </div>
+        <div className="side-section space-list">
+          <p>{SPACE_LIST_LABEL}</p>
           {visibleSpaces.map((item) => {
             const current = item.id === spaceId;
             return (
-              <button className={current ? "side-item active" : "side-item"} type="button" key={item.id} aria-current={current ? "page" : undefined} onClick={() => changeSpace(item.id)}>
-                <span className="space-dot" aria-hidden="true" /> <span>{item.name}<small>{item.kind}</small></span>
+              <button
+                className={current ? "side-item space-item active" : "side-item space-item"}
+                type="button"
+                key={item.id}
+                aria-current={current ? "page" : undefined}
+                aria-label={current ? `${item.name}, ${spaceKindLabel(item.kind).toLocaleLowerCase("es-CL")}. ${SPACE_HERE_LABEL}` : `${item.name}, ${spaceKindLabel(item.kind).toLocaleLowerCase("es-CL")}`}
+                onClick={() => changeSpace(item.id)}
+              >
+                <span className="space-dot" aria-hidden="true" />
+                <span>
+                  {item.name}
+                  <small>{spaceKindLabel(item.kind)}</small>
+                  {current && <b className="space-here">{SPACE_HERE_LABEL}</b>}
+                </span>
               </button>
             );
           })}
+          {!demoMode && !creatingSpace && (
+            <button className="side-item quiet space-create-entry" type="button" onClick={beginCreateSpace}>
+              <span aria-hidden="true">＋</span> {SPACE_CREATE_ENTRY}
+            </button>
+          )}
+          {!demoMode && creatingSpace && spaceDraft && (
+            <div className="space-create">
+              <p className="space-create-intro">{SPACE_CREATE_INTRO}</p>
+              <label htmlFor="space-name">{SPACE_NAME_LABEL}
+                <input
+                  id="space-name"
+                  type="text"
+                  value={spaceDraft.name}
+                  autoComplete="off"
+                  placeholder="Por ejemplo, Feria del sábado"
+                  aria-describedby="space-name-hint"
+                  onChange={(event) => setSpaceDraft({ ...spaceDraft, name: event.target.value })}
+                />
+                <small id="space-name-hint">{SPACE_NAME_HINT}</small>
+              </label>
+              <fieldset className="space-kind">
+                <legend>{SPACE_KIND_LEGEND}</legend>
+                {SPACE_KIND_COPY.map((kind) => (
+                  <label key={kind.id} className={spaceDraft.kind === kind.id ? "selected" : undefined}>
+                    <input
+                      type="radio"
+                      name="space-kind"
+                      value={kind.id}
+                      checked={spaceDraft.kind === kind.id}
+                      onChange={() => setSpaceDraft({ ...spaceDraft, kind: kind.id })}
+                    />
+                    <span>{kind.label}<small>{kind.hint}</small></span>
+                  </label>
+                ))}
+              </fieldset>
+              <div className="space-create-actions">
+                <button className="secondary-button" type="button" onClick={() => { setCreatingSpace(false); setSpaceDraft(null); }}>{SPACE_CREATE_CANCEL}</button>
+                <button className="primary-button" type="button" disabled={saving} onClick={() => void confirmCreateSpace()}>{saving ? "Abriendo…" : SPACE_CREATE_ACTION}</button>
+              </div>
+            </div>
+          )}
         </div>
         <div className="side-section">
           <p>AGENTES EN ESTE ESPACIO</p>
@@ -1479,7 +1636,7 @@ export function Workbench() {
             onClick={() => menuOpen ? closeMenu() : setMenuOpen(true)}
           >
             <span className="menu-glyph" aria-hidden="true">☰</span>
-            <span className="mobile-space"><strong>{space.name}</strong><small>{agent?.name}</small></span>
+            <span className="mobile-space"><strong>{space.name}</strong><small>{agent?.name ?? spaceKindLabel(space.kind)}</small></span>
           </button>
           {demoMode
             ? <button className="profile demo-mobile-exit" type="button" onClick={exitSyntheticDemo} aria-label="Salir de la demostración">×</button>
@@ -1493,8 +1650,8 @@ export function Workbench() {
         </header>
 
         <header className="conversation-head">
-          <div><p className="eyebrow">{space.kind} · {agent?.role}</p><h1 id="page-title">{agent?.name}</h1></div>
-          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && <button className="control-button" type="button" onClick={() => openStudio(agent ?? null)}>{STUDIO_ADJUST_ENTRY}</button>}</div>
+          <div><p className="eyebrow">{spaceKindLabel(space.kind)}{agent?.role ? ` · ${agent.role}` : ""}</p><h1 id="page-title">{agent?.name ?? space.name}</h1></div>
+          <div className="head-actions"><span className="privacy-note">Solo ve “{space.name}”</span>{!demoMode && agent && <button className="control-button" type="button" onClick={() => openStudio(agent)}>{STUDIO_ADJUST_ENTRY}</button>}</div>
         </header>
 
         <div className="thread" ref={threadRef}>
@@ -1607,7 +1764,10 @@ export function Workbench() {
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
               <h2>¿Qué quieres hacer?</h2>
-              <p>Aquí anotas las ventas y los gastos de {space.name}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>
+              {availableAgents.length === 0
+                ? <p>{SPACE_EMPTY_HINT}</p>
+                : <p>Aquí anotas las ventas y los gastos de {space.name}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>}
+              {availableAgents.length > 0 && <>
               <p className="empty-lead">Por ejemplo, toca una frase y ajústala:</p>
               <ul className="empty-examples" aria-label="Frases para empezar">
                 {CONVERSATION_STARTERS.map((starter) => (
@@ -1620,6 +1780,10 @@ export function Workbench() {
                   </li>
                 ))}
               </ul>
+              </>}
+              {availableAgents.length === 0 && !demoMode && (
+                <button className="secondary-button" type="button" onClick={() => openStudio(null)}>{STUDIO_HIRE_ENTRY}</button>
+              )}
               <button ref={demoEntryRef} className="secondary-button demo-entry" type="button" disabled={demoBusy} onClick={() => void enterSyntheticDemo()}>{demoBusy ? "Preparando datos ficticios…" : syntheticDemo ? "Continuar con datos ficticios" : "Explorar con datos ficticios"}</button>
               <small>No crea cuentas, no usa datos reales y no envía información.</small>
               {demoError && <p className="demo-error" role="alert">{demoError}</p>}

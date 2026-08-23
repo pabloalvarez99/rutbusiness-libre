@@ -190,7 +190,8 @@ test("grants and revokes still write the existing agent-control snapshot", () =>
 test("the workbench still confirms, then enqueues the existing control path", async () => {
   const workbench = await readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8");
   assert.match(workbench, /agentControlOutbox\(/);
-  assert.match(workbench, /enqueueLocalChange<PersistedState>\(\{ activities, messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges \}, outbox\)/);
+  assert.match(workbench, /enqueueLocalChange<PersistedState>\(stateWith\(\{/);
+  assert.match(workbench, /messages: nextScopedMessages, agents: nextAgents, agentChanges: nextChanges/);
   assert.match(workbench, /if \(!studioDraft \|\| !studioConfirming \|\| saving\) return;/);
   assert.match(workbench, /studioDraftIssue\(studioDraft\)/);
   assert.match(workbench, /studioConfirmCopy\(studioDraft, space\.name\)/);

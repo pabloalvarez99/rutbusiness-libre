@@ -31,7 +31,7 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /activity\.agentAssignmentId === activityAgentId/);
   assert.match(workbench, /newestLedgerPage\(/);
   assert.match(workbench, /authorName: proposalAgent\.name/);
-  assert.match(workbench, /No se cambió de espacio ni de agente/);
+  assert.match(workbench, /blockedSpaceChangeNotice\(/);
   assert.match(workbench, />Respaldo local<small>\{demoMode \? "Exportar datos ficticios" : "Exportar o restaurar manualmente"\}/);
   assert.match(workbench, /Explorar con datos ficticios/);
   assert.match(workbench, /Salir de la demostración/);
@@ -92,8 +92,15 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(accountBar, /aria-hidden="true" focusable="false"/);
   assert.equal((accountBar.match(/aria-live="polite"/gu) ?? []).length, 1);
 
-  assert.match(css, /visibility: hidden; pointer-events: none; transform: translateX/);
+  assert.match(css, /visibility: hidden; pointer-events: none; transform: translateY/);
   assert.match(css, /\.sidebar\.open \{ visibility: visible; pointer-events: auto/);
+  assert.match(css, /max-height: min\(52dvh, 440px\)/);
+  assert.match(css, /\.side-item\.space-item\.active \{/);
+  assert.match(css, /\.space-create-actions \{/);
+  assert.match(workbench, /spaceKindLabel\(item\.kind\)/);
+  assert.match(workbench, /htmlFor="space-name"/);
+  assert.match(workbench, /SPACE_CREATE_ENTRY/);
+  assert.match(workbench, /enteredSpaceNotice\(/);
   assert.match(css, /outline: 3px solid #fff/);
   assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
   assert.match(css, /\.review-hero \{/);

@@ -686,6 +686,7 @@ export async function persistLocalState<T extends DurableState>(state: T): Promi
   } finally {
     database.close();
   }
+  announceLocalChange("state");
 }
 
 /**
