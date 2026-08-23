@@ -114,6 +114,36 @@ import {
 } from "./local-report";
 import type { LocalLedgerReport, LocalReportRow, PreparedLocalLedger } from "./local-report";
 import {
+  REPORT_AGENT_ALL,
+  REPORT_AGENT_LABEL,
+  REPORT_BACK,
+  REPORT_CLOSE_LABEL,
+  REPORT_DATE_END_LABEL,
+  REPORT_DATE_START_LABEL,
+  REPORT_EMPTY,
+  REPORT_EXPORT,
+  REPORT_EXPORT_BUSY,
+  REPORT_EXPORT_NOTE,
+  REPORT_FILTER_LEGEND,
+  REPORT_NAV_HINT,
+  REPORT_PAYMENT_LABEL,
+  REPORT_PENDING_TITLE,
+  REPORT_RECEIPT_LINK,
+  REPORT_TITLE,
+  REPORT_TYPE_LABEL,
+  reportBreakdownLines,
+  reportClock,
+  reportEmptyAnnouncement,
+  reportEventCount,
+  reportKindLabel,
+  reportMovementLabel,
+  reportOccurredStamp,
+  reportPaymentLabel,
+  reportRangeCopy,
+  reportReceiptHint,
+  reportTotalLines,
+} from "./local-report-view";
+import {
   forwardLedgerPage,
   LEDGER_PAGE_SIZE,
   newestLedgerPage,
@@ -611,11 +641,6 @@ export function Workbench() {
     () => forwardLedgerPage(localReport?.pendingRows ?? [], reportPendingPage),
     [localReport, reportPendingPage],
   );
-  const reportTimestampFormatter = useMemo(() => new Intl.DateTimeFormat("es-CL", {
-    dateStyle: "medium",
-    timeStyle: "long",
-    timeZone: reportTimeZone,
-  }), [reportTimeZone]);
   const pendingSync = useMemo(() => {
     let count = 0;
     for (const activity of activities) {
@@ -700,10 +725,8 @@ export function Workbench() {
         setLocalReport(derived);
         setReportPhase("ready");
         setReportAnnouncement(derived.rows.length > 0
-          ? `Informe actualizado. Ingresos ${formatCanonicalClp(derived.totals.incomeClp)}, salidas ${formatCanonicalClp(derived.totals.outflowClp)} y movimiento neto ${formatCanonicalClp(derived.totals.netClp)} en ${derived.rows.length} eventos aceptados.`
-          : derived.pendingRows.length > 0
-            ? "No hay eventos aceptados con estos filtros. Los registros pendientes se muestran aparte y no entran en los totales."
-            : "No hay eventos aceptados ni pendientes visibles con estos filtros.");
+          ? `Informe actualizado. Ingresos ${formatCanonicalClp(derived.totals.incomeClp)}, salidas ${formatCanonicalClp(derived.totals.outflowClp)} y movimiento neto ${formatCanonicalClp(derived.totals.netClp)} en ${reportEventCount(String(derived.rows.length))} aceptados.`
+          : reportEmptyAnnouncement(derived.pendingRows.length));
       } catch (error) {
         if (!active || (error instanceof DOMException && error.name === "AbortError")) return;
         setReportPhase("error");
@@ -944,7 +967,7 @@ export function Workbench() {
       }, { yieldEvery: 250 });
       downloadLocalFile(exported.csvContents, exported.csvFilename, "text/csv;charset=utf-8");
       downloadLocalFile(exported.manifestContents, exported.manifestFilename, "application/json;charset=utf-8");
-      setReportAnnouncement(`CSV y manifest descargados. Digest lógico ${localReport.logicalDigest}.`);
+      setReportAnnouncement("Informe descargado en este dispositivo.");
       setNotice(demoMode
         ? `Informe local exportado con la marca ${SYNTHETIC_DEMO_LABEL}.`
         : "Informe local y manifest exportados en este dispositivo; no se usó la red.");
@@ -1611,7 +1634,7 @@ export function Workbench() {
             <span aria-hidden="true">◇</span><span>Continuar demostración<small>Datos ficticios aislados</small></span>
           </button>}
           <button className="side-item quiet report-path" type="button" onClick={(event) => openReport(event.currentTarget)}>
-            <span aria-hidden="true">≡</span><span>Informes<small>Informe local del ledger aceptado</small></span>
+            <span aria-hidden="true">≡</span><span>Informes<small>{REPORT_NAV_HINT}</small></span>
           </button>
           <button className="side-item quiet backup-path" type="button" onClick={(event) => openBackup(event.currentTarget)}>
             <span aria-hidden="true">⇩</span><span>Respaldo local<small>{demoMode ? "Exportar datos ficticios" : "Exportar o restaurar manualmente"}</small></span>
@@ -1965,110 +1988,102 @@ export function Workbench() {
           <section className="report-dialog" role="dialog" aria-modal="true" aria-labelledby="report-title" aria-describedby="report-boundary report-clock" aria-busy={reportPhase === "loading" || reportExporting}>
             <header className="report-head">
               <div>
-                <p className="eyebrow">Ruta secundaria · {space.name}</p>
-                <h2 id="report-title">Informe local</h2>
+                <p className="eyebrow">{space.name}</p>
+                <h2 id="report-title">{REPORT_TITLE}</h2>
               </div>
-              <button ref={reportCloseRef} className="icon-button" type="button" disabled={reportExporting} aria-label="Cerrar Informe local" onClick={closeReport}>×</button>
+              <button ref={reportCloseRef} className="icon-button" type="button" disabled={reportExporting} aria-label={REPORT_CLOSE_LABEL} onClick={closeReport}>×</button>
             </header>
-            {demoMode && <p className="report-demo-label"><strong>{SYNTHETIC_DEMO_LABEL}.</strong> Todo nombre, monto, fecha, UUID y resultado de este alcance es ficticio; la misma marca se conserva en CSV y manifest.</p>}
+            {demoMode && <p className="report-demo-label"><strong>{SYNTHETIC_DEMO_LABEL}.</strong> Todo nombre, monto, fecha y resultado de este alcance es ficticio; la misma marca se conserva en la descarga.</p>}
             <p className="report-boundary" id="report-boundary">Este <strong>informe local</strong> se basa únicamente en datos registrados localmente y en eventos económicos aceptados cuyo recibo conserva sus bindings revisados. No es un estado contable, declaración o presentación tributaria, registro SII, informe auditado, analítica cloud ni archivo legal.</p>
 
             <fieldset className="report-filters" disabled={reportExporting}>
-              <legend>Filtros explícitos</legend>
-              <label>Desde, fecha local inclusiva
-                <input type="date" required value={reportDateStart} max={reportDateEnd} onChange={(event) => setReportDateStart(event.target.value)} />
+              <legend>{REPORT_FILTER_LEGEND}</legend>
+              <label htmlFor="report-date-start">{REPORT_DATE_START_LABEL}
+                <input id="report-date-start" type="date" required value={reportDateStart} max={reportDateEnd} onChange={(event) => setReportDateStart(event.target.value)} />
               </label>
-              <label>Hasta, fecha local inclusiva
-                <input type="date" required value={reportDateEnd} min={reportDateStart} onChange={(event) => setReportDateEnd(event.target.value)} />
+              <label htmlFor="report-date-end">{REPORT_DATE_END_LABEL}
+                <input id="report-date-end" type="date" required value={reportDateEnd} min={reportDateStart} onChange={(event) => setReportDateEnd(event.target.value)} />
               </label>
-              <label>Medio de pago
-                <select value={reportPayment} onChange={(event) => setReportPayment(event.target.value as "all" | PaymentMethod | "sin_medio")}>
+              <label htmlFor="report-payment">{REPORT_PAYMENT_LABEL}
+                <select id="report-payment" value={reportPayment} onChange={(event) => setReportPayment(event.target.value as "all" | PaymentMethod | "sin_medio")}>
                   <option value="all">Todos</option>
-                  <option value="efectivo">Efectivo</option>
-                  <option value="transferencia">Transferencia</option>
-                  <option value="otro">Otro</option>
-                  <option value="sin_medio">Sin medio · fiado</option>
+                  <option value="efectivo">{reportPaymentLabel("efectivo")}</option>
+                  <option value="transferencia">{reportPaymentLabel("transferencia")}</option>
+                  <option value="otro">{reportPaymentLabel("otro")}</option>
+                  <option value="sin_medio">{reportPaymentLabel("sin_medio")}</option>
                 </select>
               </label>
-              <label>Tipo de evento
-                <select value={reportEventType} onChange={(event) => setReportEventType(event.target.value as "all" | IntentKind)}>
+              <label htmlFor="report-event-type">{REPORT_TYPE_LABEL}
+                <select id="report-event-type" value={reportEventType} onChange={(event) => setReportEventType(event.target.value as "all" | IntentKind)}>
                   <option value="all">Todos</option>
-                  <option value="sale">Venta</option>
-                  <option value="credit">Fiado</option>
-                  <option value="payment">Abono</option>
-                  <option value="expense">Gasto</option>
+                  <option value="sale">{reportKindLabel("sale")}</option>
+                  <option value="credit">{reportKindLabel("credit")}</option>
+                  <option value="payment">{reportKindLabel("payment")}</option>
+                  <option value="expense">{reportKindLabel("expense")}</option>
                 </select>
               </label>
-              <label>Agente autorizado
-                <select value={reportAgentId ?? ""} onChange={(event) => setReportAgentId(event.target.value || null)}>
-                  <option value="">Todos los visibles en este espacio</option>
+              <label className="report-filter-wide" htmlFor="report-agent">{REPORT_AGENT_LABEL}
+                <select id="report-agent" value={reportAgentId ?? ""} onChange={(event) => setReportAgentId(event.target.value || null)}>
+                  <option value="">{REPORT_AGENT_ALL}</option>
                   {availableAgents.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
                 </select>
               </label>
             </fieldset>
-            <p className="report-clock" id="report-clock">Las dos fechas son inclusivas según <strong>{reportTimeZone}</strong>, usando el reloj y la zona horaria de este dispositivo. La fecha de ocurrencia es la hora local guardada con la ficha; el contrato browser v1 no inventa una hora remota de aceptación.</p>
+            <p className="report-clock" id="report-clock">{reportClock(reportTimeZone)}</p>
 
-            {reportPhase === "loading" && <section className="report-loading" role="status"><strong>Verificando el ledger aceptado…</strong><span>Los totales permanecen ocultos hasta comprobar scope, ACK, secuencia y bindings.</span></section>}
+            {reportPhase === "loading" && <section className="report-loading" role="status"><strong>Revisando los movimientos aceptados…</strong><span>Los totales se muestran cuando el período está comprobado.</span></section>}
             {reportPhase === "error" && reportError && <p className="report-error" role="alert">{reportError}</p>}
 
             {reportPhase === "ready" && localReport && <>
-              <section className="report-provenance" aria-labelledby="report-provenance-title">
-                <h3 id="report-provenance-title">Fuente reproducible</h3>
-                {localReport.eventRange
-                  ? <p>Secuencia visible <strong>{localReport.eventRange.firstSequence}–{localReport.eventRange.lastSequence}</strong> · {localReport.eventRange.acceptedEvents} evento{localReport.eventRange.acceptedEvents === "1" ? "" : "s"} aceptado{localReport.eventRange.acceptedEvents === "1" ? "" : "s"} en orden de ledger.</p>
-                  : <p>No hay eventos aceptados con estos filtros. No se presentan totales en cero como si fueran evidencia.</p>}
-                <dl>
-                  <div><dt>Digest lógico del informe</dt><dd><code>{localReport.logicalDigest}</code></dd></div>
-                  <div><dt>Digest del ledger visible</dt><dd><code>{localReport.sourceLedgerDigest}</code></dd></div>
-                </dl>
-              </section>
+              {localReport.rows.length === 0 && <p className="report-empty">{REPORT_EMPTY}</p>}
 
               {localReport.rows.length > 0 && <>
                 <section className="report-totals" aria-labelledby="report-totals-title">
                   <h3 id="report-totals-title">Movimientos del período</h3>
-                  <dl>
-                    <div><dt>Ingresos = ventas + abonos</dt><dd>{formatCanonicalClp(localReport.totals.incomeClp)}</dd></div>
-                    <div><dt>Salidas = gastos</dt><dd>{formatCanonicalClp(localReport.totals.outflowClp)}</dd></div>
-                    <div><dt>Movimiento neto = ingresos − salidas</dt><dd>{formatCanonicalClp(localReport.totals.netClp)}</dd></div>
-                    {localReport.totals.creditClp !== "0" && <div><dt>Fiados, sin movimiento de caja y fuera del neto</dt><dd>{formatCanonicalClp(localReport.totals.creditClp)}</dd></div>}
-                  </dl>
+                  <dl>{reportTotalLines(localReport.totals, formatCanonicalClp).map((line) => (
+                    <div className={`report-total report-total-${line.key}`} key={line.key}>
+                      <dt>{line.label}</dt>
+                      <dd>{line.amount}</dd>
+                    </div>
+                  ))}</dl>
                 </section>
 
                 <section className="report-breakdown" aria-labelledby="report-breakdown-title">
-                  <h3 id="report-breakdown-title">Desglose por medio de pago</h3>
+                  <h3 id="report-breakdown-title">Por medio de pago</h3>
                   <ul>{localReport.paymentBreakdown.map((entry) => <li key={entry.paymentMethod}>
-                    <strong>{entry.paymentMethod === "sin_medio" ? "Sin medio · fiado" : entry.paymentMethod}</strong>
-                    <span>{entry.acceptedEvents} evento{entry.acceptedEvents === "1" ? "" : "s"} · ingresos {formatCanonicalClp(entry.incomeClp)} · salidas {formatCanonicalClp(entry.outflowClp)} · neto {formatCanonicalClp(entry.netClp)}{entry.creditClp !== "0" ? ` · fiado ${formatCanonicalClp(entry.creditClp)}` : ""}</span>
+                    <div className="report-breakdown-head">
+                      <strong>{reportPaymentLabel(entry.paymentMethod)}</strong>
+                      <span>{reportEventCount(entry.acceptedEvents)}</span>
+                    </div>
+                    <dl>{reportBreakdownLines(entry, formatCanonicalClp).map((line) => (
+                      <div key={line.label}><dt>{line.label}</dt><dd>{line.amount}</dd></div>
+                    ))}</dl>
                   </li>)}</ul>
                 </section>
 
                 <section className="report-ledger" aria-labelledby="report-ledger-title">
-                  <h3 id="report-ledger-title">Detalle cronológico del ledger</h3>
-                  <p>El orden estable es la secuencia aceptada; una hora idéntica nunca se desempata por UUID.</p>
+                  <h3 id="report-ledger-title">Movimientos aceptados</h3>
+                  <p>En el orden en que se aceptaron.</p>
                   <ol start={reportLedgerPage.start}>{reportLedgerPage.items.map((row, index) => {
                     const correctionTarget = row.correctionTargetLocalActivityId
                       ? activities.find((activity) => activity.id === row.correctionTargetLocalActivityId && activity.spaceId === spaceId)
                       : undefined;
                     return <li
                       className="report-ledger-row"
-                      key={row.eventId}
+                      key={row.localActivityId}
                       aria-posinset={reportLedgerPage.start + index}
                       aria-setsize={reportLedgerPage.total}
                     >
-                      <header><strong>Secuencia {row.sequence} · {labels[row.kind]} · {formatCanonicalClp(row.amountClp)}</strong><span>{row.movement === "income" ? "Entrada" : row.movement === "outflow" ? "Salida" : "Sin movimiento de caja"}</span></header>
-                      <p>{row.description}</p>
-                      <dl>
-                        <div><dt>Ocurrencia local</dt><dd>{reportTimestampFormatter.format(new Date(row.occurredAt))}</dd></div>
-                        <div><dt>Medio</dt><dd>{row.paymentMethod ?? "Sin medio: fiado"}</dd></div>
-                        <div><dt>Asignación autorizada</dt><dd>{row.agentName} · <code>{row.agentAssignmentId}</code></dd></div>
-                        <div><dt>Evento</dt><dd><code>{row.eventId}</code></dd></div>
-                        <div><dt>Recibo</dt><dd><code>{row.receiptId}</code></dd></div>
-                        {row.person && <div><dt>Persona revisada</dt><dd>{row.person}</dd></div>}
-                      </dl>
-                      {row.compensatesEventId && <p className="correction-link">Evento compensatorio: apunta al evento <code>{row.compensatesEventId}</code>, secuencia {row.correctionTargetSequence}. El registro original permanece intacto.
+                      <header>
+                        <strong>{formatCanonicalClp(row.amountClp)}</strong>
+                        <span>{reportKindLabel(row.kind)} · {reportMovementLabel(row.movement)}</span>
+                      </header>
+                      <p>{row.description}{row.person ? ` · ${row.person}` : ""}</p>
+                      <p className="report-ledger-meta">{reportOccurredStamp(row.occurredAt, reportTimeZone)} · {reportPaymentLabel(row.paymentMethod)} · {row.agentName} · {reportReceiptHint(row.receiptId)}</p>
+                      {row.compensatesEventId && <p className="correction-link">Apunta a la secuencia {row.correctionTargetSequence} y deja el registro original intacto.
                         {correctionTarget && <button type="button" onClick={() => drillDownToReceipt({ agentAssignmentId: correctionTarget.agentAssignmentId, localActivityId: correctionTarget.id })}>Ver historial compensado</button>}
                       </p>}
-                      <button className="receipt-link" type="button" onClick={() => drillDownToReceipt(row)}>Ver comprobante e historial inmutable</button>
+                      <button className="receipt-link" type="button" onClick={() => drillDownToReceipt(row)}>{REPORT_RECEIPT_LINK}</button>
                     </li>;
                   })}</ol>
                   {reportLedgerPage.total > LEDGER_PAGE_SIZE && <nav className="ledger-pagination report-pagination" aria-label="Páginas del detalle cronológico">
@@ -2089,25 +2104,30 @@ export function Workbench() {
                     </div>
                   </nav>}
                 </section>
+
+                <section className="report-provenance" aria-labelledby="report-provenance-title">
+                  <h3 id="report-provenance-title">Este período</h3>
+                  <p>{reportRangeCopy(localReport.eventRange)}</p>
+                  <details>
+                    <summary>Comprobación del informe</summary>
+                    <dl>
+                      <div><dt>Digest lógico del informe</dt><dd><code>{localReport.logicalDigest}</code></dd></div>
+                      <div><dt>Digest del ledger visible</dt><dd><code>{localReport.sourceLedgerDigest}</code></dd></div>
+                    </dl>
+                  </details>
+                </section>
               </>}
 
-              <section className="report-corrections" aria-labelledby="report-corrections-title">
-                <h3 id="report-corrections-title">Correcciones y reversas</h3>
-                {localReport.rows.some((row) => row.compensatesEventId)
-                  ? <p>Las relaciones se muestran en cada fila como eventos compensatorios nuevos; ningún evento fuente se cambia o elimina.</p>
-                  : <p>Este alcance no contiene relaciones de compensación visibles. El contrato browser v1 actual no ofrece un comando público de corrección o reversa, por lo que el informe no inventa una traza ni muta historia.</p>}
-              </section>
-
               {localReport.pendingRows.length > 0 && <section className="report-pending" aria-labelledby="report-pending-title">
-                <h3 id="report-pending-title">Pendientes locales, fuera de los totales</h3>
-                <p>Estos comandos conservan su orden FIFO, pero todavía no son eventos aceptados. Permisos y presupuestos serán decididos por el kernel; no se exportan como ledger.</p>
+                <h3 id="report-pending-title">{REPORT_PENDING_TITLE}</h3>
+                <p>Todavía no están aceptados. No entran en los totales ni en la descarga.</p>
                 <ol start={reportPendingLedgerPage.start}>{reportPendingLedgerPage.items.map((row, index) => <li
                   key={row.idempotencyKey}
                   aria-posinset={reportPendingLedgerPage.start + index}
                   aria-setsize={reportPendingLedgerPage.total}
                 >
-                  <strong>Orden local {row.enqueueOrdinal} · {labels[row.kind]} · {formatCanonicalClp(row.amountClp)}</strong>
-                  <span>{row.status === "error" ? `Error de carga: ${row.error}` : "En cola local"} · {row.agentName}</span>
+                  <strong>{formatCanonicalClp(row.amountClp)}</strong>
+                  <span>Orden local {row.enqueueOrdinal} · {reportKindLabel(row.kind)} · {row.status === "error" ? `Error de carga: ${row.error}` : "En cola local"} · {row.agentName}</span>
                   <button type="button" onClick={() => drillDownToReceipt(row)}>Ver ficha y comprobante local</button>
                 </li>)}</ol>
                 {reportPendingLedgerPage.total > LEDGER_PAGE_SIZE && <nav className="ledger-pagination report-pagination" aria-label="Páginas de comandos locales pendientes">
@@ -2120,10 +2140,10 @@ export function Workbench() {
               </section>}
 
               <footer className="report-actions">
-                <p>El CSV usa UTF-8, columnas fijas, CLP decimal canónico, orden de secuencia, escape RFC 4180 y neutralización de fórmulas. El manifest compañero fija filtros, fórmulas y digests. No incluye conversaciones, memoria privada, credenciales, secretos ni propuestas ajenas.</p>
+                {localReport.rows.length > 0 && <p>{REPORT_EXPORT_NOTE}</p>}
                 <div>
-                  <button className="secondary-button" type="button" disabled={reportExporting} onClick={closeReport}>Volver a registrar movimientos</button>
-                  {localReport.rows.length > 0 && <button className="primary-button" type="button" disabled={reportExporting} onClick={() => void downloadLocalReport()}>{reportExporting ? "Creando CSV y manifest…" : "Descargar CSV y manifest"}</button>}
+                  <button className="secondary-button" type="button" disabled={reportExporting} onClick={closeReport}>{REPORT_BACK}</button>
+                  {localReport.rows.length > 0 && <button className="primary-button" type="button" disabled={reportExporting} onClick={() => void downloadLocalReport()}>{reportExporting ? REPORT_EXPORT_BUSY : REPORT_EXPORT}</button>}
                 </div>
               </footer>
             </>}

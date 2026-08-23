@@ -148,12 +148,13 @@ test("Informe local works offline, updates across tabs, reflows, announces, and 
 
   assert.equal(await first.evaluate("document.querySelector('.conversation').inert && document.querySelector('.sidebar').inert"), true);
   assert.match(await first.evaluate("document.querySelector('#report-boundary').textContent"), /informe local.*datos registrados localmente.*No es un estado contable.*registro SII.*informe auditado.*analítica cloud.*archivo legal/su);
-  assert.match(await first.evaluate("document.querySelector('#report-clock').textContent"), /inclusivas.*reloj.*zona horaria.*contrato browser v1/su);
-  assert.match(await first.evaluate("document.querySelector('.report-provenance').textContent"), /No hay eventos aceptados.*No se presentan totales en cero/su);
+  assert.match(await first.evaluate("document.querySelector('#report-clock').textContent"), /inclusivas.*reloj.*zona horaria/su);
+  assert.match(await first.evaluate("document.querySelector('.report-empty').textContent"), /^No hay movimientos aceptados en este período\.$/u);
   assert.equal(await first.evaluate("Boolean(document.querySelector('.report-totals'))"), false);
-  assert.match(await first.evaluate("document.querySelector('.report-pending').textContent"), /fuera de los totales.*Orden local 1.*Venta.*4\.500/su);
+  assert.equal(await first.evaluate("Boolean(document.querySelector('.report-ledger'))"), false);
+  assert.match(await first.evaluate("document.querySelector('.report-pending').textContent"), /fuera de los totales.*\$4\.500.*Orden local 1.*Venta/su);
   assert.equal(await first.evaluate("Boolean(document.querySelector('.report-actions .primary-button'))"), false, "pending commands cannot be exported as accepted ledger");
-  assert.match(await first.evaluate("document.querySelector('.report-dialog .sr-only[role=status]').textContent"), /No hay eventos aceptados.*pendientes/su);
+  assert.match(await first.evaluate("document.querySelector('.report-dialog .sr-only[role=status]').textContent"), /No hay movimientos aceptados.*pendientes/su);
   const tree = await first.send("Accessibility.getFullAXTree");
   assert.ok(tree.nodes.some((node) => !node.ignored && node.role?.value === "dialog" && node.name?.value === "Informe local"));
 
@@ -161,7 +162,7 @@ test("Informe local works offline, updates across tabs, reflows, announces, and 
   await second.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await createQueuedSale(second, "Venta offline pestaña dos", "1200");
   await waitForBrowserValue(first, "document.querySelectorAll('.report-pending li').length === 2");
-  assert.deepEqual(await first.evaluate("[...document.querySelectorAll('.report-pending li strong')].map((node) => node.textContent.match(/Orden local (\\d+)/)[1])"), ["1", "2"]);
+  assert.deepEqual(await first.evaluate("[...document.querySelectorAll('.report-pending li')].map((node) => node.textContent.match(/Orden local (\\d+)/)[1])"), ["1", "2"]);
 
   // Simulate the local ACK commit atomically, then exercise the same
   // BroadcastChannel refresh used by another real tab.
@@ -207,8 +208,10 @@ test("Informe local works offline, updates across tabs, reflows, announces, and 
   })`);
   await waitForBrowserValue(first, "Boolean(document.querySelector('.report-totals')) && document.querySelectorAll('.report-pending li').length === 1");
   assert.match(await first.evaluate("document.querySelector('.report-totals').textContent"), /Ingresos = ventas \+ abonos.*\$4\.500.*Salidas = gastos.*\$0.*Movimiento neto.*\$4\.500/su);
-  assert.match(await first.evaluate("document.querySelector('.report-provenance').textContent"), /Secuencia visible 1–1.*1 evento aceptado.*sha256:/su);
-  assert.deepEqual(await first.evaluate("[...document.querySelectorAll('.report-pending li strong')].map((node) => node.textContent.match(/Orden local (\\d+)/)[1])"), ["2"]);
+  assert.equal(await first.evaluate("document.querySelector('.report-totals').textContent.includes('1.200') || document.querySelector('.report-totals').textContent.includes('1200')"), false, "pending amounts stay out of accepted totals");
+  assert.match(await first.evaluate("document.querySelector('.report-provenance').textContent"), /Secuencia visible 1–1.*1 movimiento aceptado.*sha256:/su);
+  assert.deepEqual(await first.evaluate("[...document.querySelectorAll('.report-pending li')].map((node) => node.textContent.match(/Orden local (\\d+)/)[1])"), ["2"]);
+  assert.match(await first.evaluate("document.querySelector('.report-actions .primary-button').textContent"), /Descargar este informe/u);
 
   await first.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: true });
   await first.evaluate("document.querySelector('.report-actions .primary-button').click(); true");

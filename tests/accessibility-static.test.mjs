@@ -15,11 +15,12 @@ function contrast(foreground, background) {
 }
 
 test("mobile transaction source keeps durable scope and explicit accessibility semantics", async () => {
-  const [workbench, css, pwaUpgrade, accountBar] = await Promise.all([
+  const [workbench, css, pwaUpgrade, accountBar, reportView] = await Promise.all([
     readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../app/pwa-upgrade.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/account-bar.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/local-report-view.ts", import.meta.url), "utf8"),
   ]);
 
   assert.match(workbench, /aria-expanded=\{menuOpen\}/);
@@ -39,15 +40,18 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /evento compensatorio nuevo, nunca una mutación/);
   assert.match(workbench, /className="backup-dialog" role="dialog" aria-modal="true"/);
   assert.match(workbench, /No está cifrado/);
-  assert.match(workbench, />Informes<small>Informe local del ledger aceptado/);
+  assert.match(workbench, />Informes<small>\{REPORT_NAV_HINT\}/);
   assert.match(workbench, /className="report-dialog" role="dialog" aria-modal="true"/);
   assert.match(workbench, /informe local.*datos registrados localmente/s);
   assert.match(workbench, /No es un estado contable.*registro SII.*informe auditado.*analítica cloud.*archivo legal/s);
-  assert.match(workbench, /Ingresos = ventas \+ abonos/);
-  assert.match(workbench, /Movimiento neto = ingresos − salidas/);
-  assert.match(workbench, /Ver comprobante e historial inmutable/);
-  assert.match(workbench, /Pendientes locales, fuera de los totales/);
-  assert.match(workbench, /Descargar CSV y manifest/);
+  assert.match(reportView, /Ingresos = ventas \+ abonos/);
+  assert.match(reportView, /Movimiento neto = ingresos − salidas/);
+  assert.match(reportView, /Ver comprobante e historial inmutable/);
+  assert.match(reportView, /Pendientes locales, fuera de los totales/);
+  assert.match(reportView, /Descargar este informe/);
+  assert.match(workbench, /htmlFor="report-date-start"/);
+  assert.match(workbench, /className="report-empty"/);
+  assert.doesNotMatch(workbench, /Descargar CSV y manifest/);
   assert.match(workbench, /Confirmo el restore en este perfil vacío/);
   assert.match(workbench, /sin mezclar historial/);
 
@@ -124,6 +128,9 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.restore-confirm \{ min-height: 58px/);
   assert.match(css, /\.report-backdrop \{ position: fixed;[^}]*overflow-y: auto/s);
   assert.match(css, /\.report-filters input, \.report-filters select \{ min-width: 0; width: 100%; min-height: 48px/);
+  assert.match(css, /\.report-empty \{/);
+  assert.match(css, /\.report-totals dl \{[^}]*grid-template-columns: 1fr 1fr/s);
+  assert.match(css, /\.report-actions \{[^}]*position: sticky; bottom: 0/s);
   assert.match(css, /\.ledger-pagination button \{ min-height: 44px/);
   assert.match(css, /\.ledger-pagination > div \{ display: grid; grid-template-columns: 1fr/);
   assert.match(css, /\.google-signin \{ min-height: 46px/);
@@ -147,6 +154,7 @@ test("critical text and the two-tone focus indicator meet static contrast thresh
     ["#123f31", "#dcecdf"],
     ["#4e3c18", "#fff9e9"],
     ["#18231f", "#edf4ed"],
+    ["#18231f", "#f7f6f1"],
   ];
   for (const [foreground, background] of textPairs) {
     assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background} must be at least 4.5:1`);

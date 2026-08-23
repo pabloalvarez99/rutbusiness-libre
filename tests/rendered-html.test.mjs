@@ -32,7 +32,7 @@ test("renders the RutBusiness local-first workspace", async () => {
   assert.match(html, /Antes de guardar algo/);
   assert.match(html, /Ajustar ayudante/);
   assert.match(html, /Informes/);
-  assert.match(html, /Informe local del ledger aceptado/);
+  assert.match(html, /Lo ya aceptado en este espacio/);
   assert.match(html, /manifest\.webmanifest/);
   // The sign-in control is server-rendered chrome, so it is on screen before
   // hydration and cannot hide behind Agent Studio, a menu, or a later screen.
