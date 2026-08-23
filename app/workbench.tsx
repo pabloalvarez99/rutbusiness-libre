@@ -1397,7 +1397,7 @@ export function Workbench() {
         inert={!migrationReady || studioOpen || backupOpen || reportOpen ? true : undefined}
       >
         <div className="sidebar-top">
-          <div className="brand" id="sidebar-title"><span className="brand-mark" aria-hidden="true">R</span><span>rutbusiness · espacios y agentes</span></div>
+          <div className="brand" id="sidebar-title"><span className="brand-mark" aria-hidden="true">R</span><span>Espacios y agentes</span></div>
           <button ref={menuCloseRef} className="icon-button sidebar-close" type="button" aria-label="Cerrar espacios y agentes" onClick={closeMenu}>×</button>
         </div>
         <div className="space-picker"><span><small>ESPACIO ACTIVO</small><strong>{space.name}</strong></span></div>
@@ -1458,7 +1458,13 @@ export function Workbench() {
           </button>
           {demoMode
             ? <button className="profile demo-mobile-exit" type="button" onClick={exitSyntheticDemo} aria-label="Salir de la demostración">×</button>
-            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>⚙</button>}
+            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`Controlar permisos de ${agent?.name ?? "este agente"}`}>
+                {/* Drawn inline: an emoji cog renders in the system colour font and reads as a placeholder. */}
+                <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3" />
+                  <circle cx="15" cy="7" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="15" cy="17" r="2" />
+                </svg>
+              </button>}
         </header>
 
         <header className="conversation-head">
@@ -1548,7 +1554,8 @@ export function Workbench() {
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
               <h2>¿Qué quieres hacer?</h2>
-              <p>Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>
+              <p>Aquí anotas las ventas y los gastos de {space.name}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>
+              <p className="empty-examples">Por ejemplo: «vendí 2 kilos de pan a 4.500 en efectivo» o «pagué 12.000 de gas».</p>
               <button ref={demoEntryRef} className="secondary-button demo-entry" type="button" disabled={demoBusy} onClick={() => void enterSyntheticDemo()}>{demoBusy ? "Preparando datos ficticios…" : syntheticDemo ? "Continuar con datos ficticios" : "Explorar con datos ficticios"}</button>
               <small>No crea cuentas, no usa datos reales y no envía información.</small>
               {demoError && <p className="demo-error" role="alert">{demoError}</p>}

@@ -42,6 +42,7 @@ Petición: `space_id`, `agent_assignment_id`, `user_message` y `context_count` o
 - **Solo seis campos.** Cualquier otra clave del modelo (`command`, `execute`, `idempotency_key`, `confirmed_by`) se descarta antes de llegar al navegador; una sugerencia jamás se deserializa como comando confirmado.
 - **Lectura pura.** Sugerir no escribe en el ledger, no persiste snapshot y no consume presupuesto.
 - **Falla visible.** Modelo caído → 503; lento → 504; respuesta ilegible → 502. La persona escribe la ficha a mano.
+- **La falla se traduce antes de mostrarse.** El mensaje de la API nombra host, puerto y error del sistema a propósito, para quien opera el equipo. `app/agent-suggest.ts` mapea cada 5xx a una frase fija en español —caído, lento, ilegible, no configurado— y nunca imprime el código de estado ni el detalle técnico. Un 4xx sí se muestra: habla de esta petición y la API ya lo escribe para la persona.
 
 ## En la conversación
 
@@ -49,10 +50,12 @@ El control **Sugerir** vive junto al envío del mensaje. Con la respuesta se abr
 
 Aceptar construye el mismo `ConfirmedCommand` que cualquier ficha revisada y lo encola por el camino existente, así que Rust vuelve a comprobar capacidad y presupuesto y puede denegarlo con recibo. `capability_granted` y `within_command_budget` solo anticipan esa decisión: no la reemplazan ni la evitan.
 
+Sin modelo local en el equipo —cualquier navegador que no sea esta estación de trabajo— el control lo dice en una frase y no habla de API ni de servidores.
+
 La demostración sintética no usa este camino. Ese espacio es sin red por contrato (`docs/architecture.md`), así que el control queda deshabilitado allí.
 
 ## Verificar
 
-`cargo test --workspace` cubre el contrato HTTP contra un modelo local simulado: borrador acotado, salida con forma de comando reducida a la ficha, monto anclado al mensaje, petición inválida rechazada antes de invocar el modelo, timeout, y la prueba de que una sugerencia denegable sigue siendo denegada por el kernel al confirmarse. También verifica que la petición lleva hilos, GPU (`-1`, nunca `0`), contexto bajo el tope y `keep_alive`; que la precarga pide cargar sin generar; y que un Ollama apagado es un error en español, no un pánico. `npm test` cubre la validación del payload, el mapeo a ficha y el ciclo aceptar/editar/rechazar en `tests/agent-suggest.test.ts`.
+`cargo test --workspace` cubre el contrato HTTP contra un modelo local simulado: borrador acotado, salida con forma de comando reducida a la ficha, monto anclado al mensaje, petición inválida rechazada antes de invocar el modelo, timeout, y la prueba de que una sugerencia denegable sigue siendo denegada por el kernel al confirmarse. También verifica que la petición lleva hilos, GPU (`-1`, nunca `0`), contexto bajo el tope y `keep_alive`; que la precarga pide cargar sin generar; y que un Ollama apagado es un error en español, no un pánico. `npm test` cubre la validación del payload, el mapeo a ficha, el ciclo aceptar/editar/rechazar y que ninguna falla del modelo llegue a la pantalla como código de estado, host, puerto o error de red, en `tests/agent-suggest.test.ts`.
 
 Ninguna de las dos suites necesita Ollama ni descarga un modelo: la inferencia real se prueba a mano con el servidor local encendido.

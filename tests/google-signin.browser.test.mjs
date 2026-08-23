@@ -157,6 +157,27 @@ test("the home page opens on a visible Google sign-in button and swaps to the si
       true,
       `${label}: the chrome must not push the workbench off-screen`,
     );
+    // Without a public client id the bar explains itself in shop Spanish. It is
+    // a calm fact, not an alarm, and it never prints the deployment's config.
+    const noticeText = await client.evaluate("document.querySelector('.account-notice').innerText.trim()");
+    assert.match(noticeText, /El inicio de sesión con Google/u, `${label}: the notice speaks to the person`);
+    assert.match(noticeText, /sin cuenta/u, `${label}: it says the app still works`);
+    assert.equal(
+      await client.evaluate("document.querySelector('.account-notice').classList.contains('info')"),
+      true,
+      `${label}: a deployment without sign-in is not an error state`,
+    );
+    assert.doesNotMatch(
+      await client.evaluate("document.body.innerText"),
+      /NEXT_PUBLIC|process\.env|GOOGLE_CLIENT_ID|\.tsx?\b|apps\.googleusercontent\.com/u,
+      `${label}: no env var, code name or source path is visible anywhere on the first screen`,
+    );
+    // The notice belongs to the button and must not steal its place at the top.
+    assert.equal(
+      await client.evaluate("document.querySelector('.google-signin').getBoundingClientRect().top < document.querySelector('.account-notice').getBoundingClientRect().top"),
+      true,
+      `${label}: the button stays above its own explanation`,
+    );
   }
 
   // A person who signed in before still sees themselves after a reload.
@@ -168,6 +189,13 @@ test("the home page opens on a visible Google sign-in button and swaps to the si
   assert.equal(await client.evaluate("document.querySelector('.account-signout').textContent"), "Cerrar sesión");
   assert.equal(await client.evaluate("Boolean(document.querySelector('.google-signin'))"), false, "signed in hides the sign-in button");
   assert.equal(await client.evaluate("document.querySelector('.conversation').inert"), false, "the workbench stays usable signed in");
+  // Signed in there is nothing left to explain, so the chrome is one clean row.
+  assert.equal(await client.evaluate("document.querySelector('.account-notice').innerText.trim()"), "");
+  assert.equal(
+    await client.evaluate("getComputedStyle(document.querySelector('.account-notice')).display"),
+    "none",
+    "an empty notice must not leave a gap under the identity",
+  );
 
   const tree = await client.send("Accessibility.getFullAXTree");
   assert.ok(

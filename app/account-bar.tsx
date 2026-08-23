@@ -25,6 +25,15 @@ const STORAGE_ERROR_MESSAGE =
 const SIGNED_OUT_MESSAGE = "Cerraste la sesión de Google en este dispositivo. Tus datos locales siguen aquí.";
 
 /**
+ * Two weights of notice, so a deployment without sign-in reads as a calm fact
+ * and a failed attempt reads as something that went wrong. Everything a person
+ * sees here is plain Spanish: no configuration names ever reach the screen.
+ */
+type Notice = { text: string; tone: "info" | "alert" };
+const NO_NOTICE: Notice = { text: "", tone: "info" };
+const CONFIG_NOTICE: Notice = { text: CONFIG_MESSAGE, tone: "info" };
+
+/**
  * The signed-in profile lives in `localStorage`, outside React. Reading it
  * through a cached snapshot keeps the server render signed out, restores the
  * session on reload, and mirrors a sign-out made in another tab.
@@ -93,7 +102,7 @@ export function AccountBar() {
   const account = useSyncExternalStore(subscribeToAccount, accountSnapshot, () => null);
   const dialogOpen = useSyncExternalStore(subscribeToDialogs, dialogSnapshot, () => false);
   const [signingIn, setSigningIn] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice>(NO_NOTICE);
   const signInRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLElement>(null);
 
@@ -115,25 +124,25 @@ export function AccountBar() {
   const signIn = useCallback(async () => {
     if (signingIn) return;
     if (!clientIdStatus.ok) {
-      setNotice(clientIdStatus.message);
+      setNotice(CONFIG_NOTICE);
       return;
     }
     if (navigator.onLine === false) {
-      setNotice(GOOGLE_OFFLINE_MESSAGE);
+      setNotice({ text: GOOGLE_OFFLINE_MESSAGE, tone: "alert" });
       return;
     }
     setSigningIn(true);
-    setNotice("");
+    setNotice(NO_NOTICE);
     try {
       const next = await requestGoogleAccount({ clientId: clientIdStatus.clientId });
       const stored = writeGoogleAccount(window.localStorage, next);
       notifyAccountChange();
       if (!stored) {
         // Nothing was persisted, so nothing may claim a restored session.
-        setNotice(STORAGE_ERROR_MESSAGE);
+        setNotice({ text: STORAGE_ERROR_MESSAGE, tone: "alert" });
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : GOOGLE_CANCELLED_MESSAGE);
+      setNotice({ text: error instanceof Error ? error.message : GOOGLE_CANCELLED_MESSAGE, tone: "alert" });
     } finally {
       setSigningIn(false);
     }
@@ -142,11 +151,11 @@ export function AccountBar() {
   const signOut = useCallback(() => {
     clearGoogleAccount(window.localStorage);
     notifyAccountChange();
-    setNotice(SIGNED_OUT_MESSAGE);
+    setNotice({ text: SIGNED_OUT_MESSAGE, tone: "info" });
     window.requestAnimationFrame(() => signInRef.current?.focus());
   }, []);
 
-  const shownNotice = notice || (account ? "" : CONFIG_MESSAGE);
+  const shownNotice = notice.text ? notice : account ? NO_NOTICE : CONFIG_NOTICE;
 
   return (
     <header ref={barRef} className="account-bar" aria-label="Cuenta" inert={dialogOpen ? true : undefined}>
@@ -171,14 +180,14 @@ export function AccountBar() {
             type="button"
             onClick={() => void signIn()}
             aria-busy={signingIn}
-            aria-describedby={shownNotice ? "account-notice" : undefined}
+            aria-describedby={shownNotice.text ? "account-notice" : undefined}
           >
             <GoogleMark />
             <span>{signingIn ? "Conectando con Google…" : GOOGLE_SIGN_IN_LABEL}</span>
           </button>
         )}
       </div>
-      <p className="account-notice" id="account-notice" role="status" aria-live="polite">{shownNotice}</p>
+      <p className={`account-notice ${shownNotice.tone}`} id="account-notice" role="status" aria-live="polite">{shownNotice.text}</p>
     </header>
   );
 }

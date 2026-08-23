@@ -165,7 +165,7 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   assert.equal(await client.evaluate("document.activeElement.getAttribute('aria-label')"), "Cerrar espacios y agentes");
   assert.equal(await client.evaluate("document.querySelector('.conversation').inert"), true);
   const openTree = await client.send("Accessibility.getFullAXTree");
-  assert.ok(openTree.nodes.some((node) => !node.ignored && node.role?.value === "dialog" && node.name?.value === "rutbusiness · espacios y agentes"));
+  assert.ok(openTree.nodes.some((node) => !node.ignored && node.role?.value === "dialog" && node.name?.value === "Espacios y agentes"));
 
   await key(client, "Escape", "Escape");
   await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open') === false");

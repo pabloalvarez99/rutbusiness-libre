@@ -81,7 +81,7 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(accountBar, /className="google-signin"/);
   assert.match(accountBar, /GOOGLE_SIGN_IN_LABEL/);
   assert.match(accountBar, /inert=\{dialogOpen \? true : undefined\}/);
-  assert.match(accountBar, /aria-describedby=\{shownNotice \? "account-notice" : undefined\}/);
+  assert.match(accountBar, /aria-describedby=\{shownNotice\.text \? "account-notice" : undefined\}/);
   assert.match(accountBar, /role="status" aria-live="polite"/);
   assert.match(accountBar, /aria-hidden="true" focusable="false"/);
   assert.equal((accountBar.match(/aria-live="polite"/gu) ?? []).length, 1);

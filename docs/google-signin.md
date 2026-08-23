@@ -31,7 +31,8 @@ Se eligió ese flujo justamente porque **no requiere un client secret**: un secr
 
 - `NEXT_PUBLIC_GOOGLE_CLIENT_ID`: client id **web** público del proyecto Google Cloud, terminado en `.apps.googleusercontent.com`. Es público por diseño; el client secret no se usa aquí y no debe agregarse.
 - Los orígenes JavaScript autorizados del client id deben incluir el origen desde el que se sirve la PWA.
-- Si falta o es implausible, el botón se muestra igual y el encabezado explica en español qué falta. **No se inventa un client id ni se oculta el control.**
+- Si falta o es implausible, el botón se muestra igual y el encabezado explica en español que el inicio de sesión todavía no está habilitado en esta versión y que el resto de RutBusiness funciona sin cuenta. **No se inventa un client id ni se oculta el control.**
+- **El nombre de la variable vive en este documento, no en la pantalla.** La copia del encabezado se escribe para quien atiende el negocio: nunca imprime `NEXT_PUBLIC_*`, rutas de archivos ni nombres de configuración. `GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE` y `GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE` en `app/google-account.ts` son la copia autoritativa.
 - Sin internet el botón responde con un mensaje explícito en vez de intentar cargar Google.
 
 ## CSP
@@ -51,10 +52,11 @@ frame-src   'self' https://accounts.google.com/gsi/
 
 - El encabezado publica su altura real en `--account-bar` con un `ResizeObserver`; el shell, el sidebar y la conversación se dimensionan con `calc(100dvh - var(--account-bar))`, de modo que el chrome nunca empuja al workbench fuera de la pantalla.
 - Mientras un diálogo del workbench está abierto (`[aria-modal="true"]`), el encabezado se marca `inert` para no romper el foco del modal.
-- Los avisos viven en una región `role="status" aria-live="polite"` dentro del encabezado.
+- Los avisos viven en una región `role="status" aria-live="polite"` dentro del encabezado, con dos pesos: `info` para un hecho tranquilo de este despliegue (sin sesión posible aquí, sesión cerrada) y `alert` en ámbar para algo que falló (sin internet, popup cancelado, storage que no guardó). Un aviso vacío no deja hueco: el encabezado con sesión es una sola fila.
+- El aviso se muestra debajo del botón y nunca antes que él, para que el control siga siendo lo primero de la página.
 
 ## Pruebas
 
-- `tests/google-account.test.ts`: client id ausente/implausible, normalización del perfil, registros corruptos o de otra versión, storage bloqueado, cancelación del popup, ausencia de secret en el bundle y de otros scopes de storage.
-- `tests/google-signin.browser.test.mjs`: botón visible y sin tapar en desktop y móvil al primer load, chrome sin sesión vs. con sesión, cierre de sesión con foco devuelto, persistencia tras recarga y `inert` con un diálogo abierto.
-- `tests/rendered-html.test.mjs`: el botón viene en el HTML del servidor, antes del workbench, y la CSP publicada.
+- `tests/google-account.test.ts`: client id ausente/implausible, la copia sin nombres de configuración, normalización del perfil, registros corruptos o de otra versión, storage bloqueado, cancelación del popup, ausencia de secret en el bundle y de otros scopes de storage.
+- `tests/google-signin.browser.test.mjs`: botón visible y sin tapar en desktop y móvil al primer load, el aviso `info` bajo el botón y sin ningún nombre de configuración visible en la primera pantalla, chrome sin sesión vs. con sesión, cierre de sesión con foco devuelto, persistencia tras recarga y `inert` con un diálogo abierto.
+- `tests/rendered-html.test.mjs`: el botón viene en el HTML del servidor, antes del workbench, el HTML servido no contiene `NEXT_PUBLIC` ni rutas de código, y la CSP publicada.

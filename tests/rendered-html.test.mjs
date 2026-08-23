@@ -43,6 +43,13 @@ test("renders the RutBusiness local-first workspace", async () => {
     "the account chrome must render above the workbench",
   );
   assert.doesNotMatch(html, /Cerrar sesión|account-signout/, "the server render is signed out");
+  // Sign-in is off on a deployment without a public client id, and the page has
+  // to say so the way a shop owner reads it: no env var, no path, no code name.
+  assert.match(html, /class="account-notice info"/, "the missing-client-id notice is a calm fact, not an alarm");
+  assert.match(html, /El inicio de sesión con Google todavía no está habilitado en esta versión/);
+  assert.match(html, /sin cuenta/);
+  assert.doesNotMatch(html, /NEXT_PUBLIC|process\.env|\.env\b|GOOGLE_CLIENT_ID/, "no configuration names reach the page");
+  assert.doesNotMatch(html, /app\/[a-z-]+\.tsx?|docs\/[a-z-]+\.md/, "no source paths reach the page");
   assert.doesNotMatch(html, /Your site is taking shape|react-loading-skeleton|codex-preview/i);
 });
 

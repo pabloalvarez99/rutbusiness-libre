@@ -174,6 +174,36 @@ export function suggestionReducer(state: SuggestionState, action: SuggestionActi
   }
 }
 
+/**
+ * What a failed suggestion says to the person. A stalled model, a refused
+ * connection or a half-written answer are things that happen; none of them may
+ * reach the screen as a status code, a host and port, or a fetch error.
+ */
+export const LOCAL_MODEL_DOWN_MESSAGE =
+  "No pude hablar con el modelo local de este equipo. Revisa que esté encendido o escribe la ficha a mano.";
+export const LOCAL_MODEL_SLOW_MESSAGE = "El modelo local tardó demasiado. Escribe la ficha a mano.";
+export const LOCAL_MODEL_UNREADABLE_MESSAGE =
+  "El modelo local respondió algo que no se pudo leer. Escribe la ficha a mano.";
+export const LOCAL_MODEL_ABSENT_MESSAGE =
+  "Las sugerencias funcionan con el modelo instalado en tu equipo, y aquí no está disponible. Escribe la ficha a mano.";
+
+/**
+ * A 5xx is about the model, so it gets fixed copy. A 4xx is about this request,
+ * and the API already writes those in Spanish for the person who sent it.
+ */
+export function suggestFailureMessage(status: number, payload: unknown): string {
+  if (status >= 500) {
+    if (status === 504) return LOCAL_MODEL_SLOW_MESSAGE;
+    if (status === 502) return LOCAL_MODEL_UNREADABLE_MESSAGE;
+    if (status === 503) return LOCAL_MODEL_DOWN_MESSAGE;
+    return LOCAL_MODEL_ABSENT_MESSAGE;
+  }
+  const detail = payload && typeof payload === "object" && typeof (payload as { error?: unknown }).error === "string"
+    ? (payload as { error: string }).error.trim()
+    : "";
+  return detail ? `No pude sugerir una ficha: ${detail}` : "No pude sugerir una ficha con lo que escribiste.";
+}
+
 export type SuggestRequestInput = {
   baseUrl: string | null;
   spaceId: string;
@@ -192,7 +222,7 @@ export async function requestAgentSuggestion(input: SuggestRequestInput): Promis
     return { ok: false, error: `El mensaje supera ${MAX_SUGGEST_MESSAGE_CHARS} caracteres; resume lo que pasó.` };
   }
   if (!input.baseUrl) {
-    return { ok: false, error: "Las sugerencias necesitan la API local de este equipo." };
+    return { ok: false, error: LOCAL_MODEL_ABSENT_MESSAGE };
   }
   const call = input.fetchImpl ?? fetch;
   const controller = new AbortController();
@@ -210,18 +240,13 @@ export async function requestAgentSuggestion(input: SuggestRequestInput): Promis
       }),
     });
     const payload = await response.json().catch(() => null);
-    if (!response.ok) {
-      const detail = payload && typeof payload === "object" && typeof (payload as { error?: unknown }).error === "string"
-        ? (payload as { error: string }).error
-        : `el modelo local respondió ${response.status}`;
-      return { ok: false, error: `No pude sugerir una ficha: ${detail}` };
-    }
+    if (!response.ok) return { ok: false, error: suggestFailureMessage(response.status, payload) };
     return validateSuggestionPayload(payload, input.spaceId, input.assignmentId);
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
-      return { ok: false, error: "El modelo local tardó demasiado. Escribe la ficha a mano." };
+      return { ok: false, error: LOCAL_MODEL_SLOW_MESSAGE };
     }
-    return { ok: false, error: "No pude hablar con el modelo local de este equipo." };
+    return { ok: false, error: LOCAL_MODEL_DOWN_MESSAGE };
   } finally {
     clearTimeout(timer);
   }

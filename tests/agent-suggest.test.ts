@@ -6,6 +6,7 @@ import {
   initialSuggestionState,
   requestAgentSuggestion,
   suggestionReducer,
+  suggestFailureMessage,
   suggestionToDraft,
   suggestionWarnings,
   validateSuggestionPayload,
@@ -248,4 +249,44 @@ test("a refused, unreachable, or slow local model leaves the person writing by h
     fetchImpl: async () => { throw new Error("no debería llamarse"); },
   });
   assert.equal(empty.ok, false);
+});
+
+test("a broken local model reads as Spanish, never as a status code or a socket error", async () => {
+  // What the API says about itself is technical on purpose: it names the host,
+  // the port and the OS error. None of that belongs on a shop owner's screen.
+  const leaky = "no se pudo hablar con el modelo local en este equipo: 127.0.0.1:11434: Connection refused (os error 111)";
+  const internals = /\d{2,5}|127\.0\.0\.1|localhost|os error|fetch|http|Error:|undefined|null/u;
+
+  for (const [status, expected] of [[500, /no están disponibles|no está disponible/u], [502, /no se pudo leer/u], [503, /Revisa que esté encendido/u], [504, /tardó demasiado/u]] as const) {
+    const outcome = await requestAgentSuggestion({
+      baseUrl: "http://127.0.0.1:8080",
+      spaceId: SPACE,
+      assignmentId: AGENT,
+      userMessage: "vendi pan",
+      fetchImpl: async () => new Response(JSON.stringify({ error: leaky }), { status }),
+    });
+    assert.equal(outcome.ok, false);
+    const message = (outcome as { error: string }).error;
+    assert.doesNotMatch(message, internals, `${status} leaked internals: ${message}`);
+    assert.match(message, expected);
+    assert.match(message, /a mano|Escribe la ficha/u, `${status} must say what to do instead`);
+  }
+
+  // A 4xx is about this request, and the API writes those for the person already.
+  assert.equal(
+    suggestFailureMessage(422, { error: "esta asignación no existe en este espacio" }),
+    "No pude sugerir una ficha: esta asignación no existe en este espacio",
+  );
+  assert.equal(suggestFailureMessage(400, null), "No pude sugerir una ficha con lo que escribiste.");
+
+  // No local model at all, which is every browser that is not this workstation.
+  const absent = await requestAgentSuggestion({
+    baseUrl: null,
+    spaceId: SPACE,
+    assignmentId: AGENT,
+    userMessage: "vendi pan",
+    fetchImpl: async () => { throw new Error("no debería llamarse"); },
+  });
+  assert.doesNotMatch((absent as { error: string }).error, /API|endpoint|servidor/u);
+  assert.match((absent as { error: string }).error, /modelo instalado en tu equipo/u);
 });

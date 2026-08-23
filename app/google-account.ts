@@ -48,10 +48,15 @@ export type GoogleAccountStorage = {
 export const GOOGLE_SIGN_IN_LABEL = "Iniciar sesión con Google";
 export const GOOGLE_SIGN_OUT_LABEL = "Cerrar sesión";
 
-const MISSING_CLIENT_ID_MESSAGE =
-  `Falta configurar ${GOOGLE_CLIENT_ID_ENV}. Sin ese identificador público de Google no se puede iniciar sesión; el resto de RutBusiness sigue funcionando sin cuenta.`;
-const MALFORMED_CLIENT_ID_MESSAGE =
-  `El valor de ${GOOGLE_CLIENT_ID_ENV} no parece un identificador de cliente web de Google (debe terminar en ${GOOGLE_CLIENT_ID_SUFFIX}).`;
+/**
+ * Copy written for whoever is behind the counter, not for whoever deploys this.
+ * Nombres de variables de entorno, rutas y detalles de configuración viven en
+ * `docs/google-signin.md` y nunca se imprimen en la interfaz.
+ */
+export const GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE =
+  "El inicio de sesión con Google todavía no está habilitado en esta versión. Puedes usar RutBusiness completo sin cuenta: tus datos quedan guardados en este dispositivo.";
+export const GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE =
+  "El inicio de sesión con Google no está disponible en esta versión. Puedes usar RutBusiness completo sin cuenta: tus datos quedan guardados en este dispositivo.";
 
 /**
  * Resolve the public client id. A missing or implausible value is reported as
@@ -59,9 +64,9 @@ const MALFORMED_CLIENT_ID_MESSAGE =
  */
 export function readGoogleClientId(raw: string | null | undefined): GoogleClientIdStatus {
   const value = typeof raw === "string" ? raw.trim() : "";
-  if (!value) return { ok: false, reason: "missing", message: MISSING_CLIENT_ID_MESSAGE };
+  if (!value) return { ok: false, reason: "missing", message: GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE };
   if (!value.endsWith(GOOGLE_CLIENT_ID_SUFFIX) || value.length <= GOOGLE_CLIENT_ID_SUFFIX.length) {
-    return { ok: false, reason: "malformed", message: MALFORMED_CLIENT_ID_MESSAGE };
+    return { ok: false, reason: "malformed", message: GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE };
   }
   return { ok: true, clientId: value };
 }

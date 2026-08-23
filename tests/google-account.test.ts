@@ -9,6 +9,8 @@ import {
   GOOGLE_CLIENT_ID_ENV,
   GOOGLE_PROFILE_ERROR_MESSAGE,
   GOOGLE_SIGN_IN_LABEL,
+  GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE,
+  GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE,
   GOOGLE_SIGN_OUT_LABEL,
   googleAccountInitial,
   googleAccountLabel,
@@ -53,14 +55,28 @@ test("a missing or implausible client id is reported, never invented", () => {
     const status = readGoogleClientId(raw);
     assert.equal(status.ok, false);
     assert.equal(status.ok === false && status.reason, "missing");
-    assert.match(status.ok === false ? status.message : "", new RegExp(GOOGLE_CLIENT_ID_ENV));
+    assert.equal(status.ok === false && status.message, GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE);
   }
   for (const raw of ["pon-tu-client-id-aqui", "1084417291837", ".apps.googleusercontent.com"]) {
     const status = readGoogleClientId(raw);
     assert.equal(status.ok, false);
     assert.equal(status.ok === false && status.reason, "malformed");
+    assert.equal(status.ok === false && status.message, GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE);
   }
   assert.deepEqual(readGoogleClientId(`  ${CLIENT_ID}  `), { ok: true, clientId: CLIENT_ID });
+});
+
+test("what a person reads about sign-in never names the deployment's configuration", () => {
+  // The env var still has a name in code and in docs/google-signin.md; it just
+  // has no business on a shop owner's screen.
+  assert.equal(GOOGLE_CLIENT_ID_ENV, "NEXT_PUBLIC_GOOGLE_CLIENT_ID");
+  const internals = /NEXT_PUBLIC|_ENV\b|process\.env|\.env|apps\.googleusercontent\.com|client[ _-]?id|variable de entorno|[/\\][a-z0-9.-]+\.(ts|tsx|js|json|md)/iu;
+  for (const message of [GOOGLE_SIGN_IN_UNAVAILABLE_MESSAGE, GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE]) {
+    assert.doesNotMatch(message, internals, `no internals in: ${message}`);
+    // It still has to say the two things that matter: sign-in is off here, the app is not.
+    assert.match(message, /Google/u);
+    assert.match(message, /sin cuenta/iu);
+  }
 });
 
 test("only a usable Google profile becomes an account", () => {
