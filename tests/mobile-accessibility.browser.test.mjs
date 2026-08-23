@@ -309,7 +309,8 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await waitForBrowserValue(client, "!document.querySelector('.proposal')");
   await waitForBrowserValue(client, "document.activeElement.getAttribute('aria-label')?.includes('Crear ficha de venta')");
   assert.match(await client.evaluate("[...document.querySelectorAll('.message.agent .message-body')].at(-1).textContent"), /venta de \$4\.500 en efectivo/i);
-  assert.match(await client.evaluate("document.querySelector('.sync-record').textContent"), /Guardado localmente.*carga en cola para subir al servidor/s);
+  assert.match(await client.evaluate("document.querySelector('.sync-record').textContent"), /Quedó anotado en este dispositivo.*Se enviará cuando haya internet/su);
+  assert.match(await client.evaluate("document.querySelector('.sync-record').className"), /\bqueued\b/);
 
   await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
   await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");

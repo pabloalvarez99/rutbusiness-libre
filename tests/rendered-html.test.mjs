@@ -91,8 +91,11 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.match(serviceWorker, /request\.method !== "GET"/);
   assert.match(serviceWorker, /origin !== self\.location\.origin/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
-  assert.match(workbench, /Guardado localmente · carga en cola/);
-  assert.match(workbench, /Confirmado por servidor/);
+  assert.match(workbench, /saleStatusCopy\(/);
+  assert.match(workbench, /saleQueuedNotice\(/);
+  assert.match(workbench, /SALE_RETRY_ACTION/);
+  assert.doesNotMatch(workbench, /recibo remoto/);
+  assert.doesNotMatch(workbench, /Error al subir:/);
   assert.match(workbench, /describeSyncNetworkError/);
   assert.match(workbench, /SYNC_OFFLINE_NOTICE/);
   assert.match(workbench, /shouldShowInstallPrompt/);

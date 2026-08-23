@@ -76,13 +76,20 @@ import {
 import { formatClp, inferFinancialReview, intentLabels as labels, parseClpInput, paymentLabels } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
 import {
-  describeDenial,
   firstReviewError,
   paymentLine,
   recordedReceipt,
   reviewErrors,
 } from "./financial-review";
 import type { ReviewErrors, ReviewField } from "./financial-review";
+import {
+  SALE_LOCAL_ONLY,
+  SALE_RETRY_ACTION,
+  describeSaleSyncError,
+  saleQueuedNotice,
+  saleRetryAction,
+  saleStatusCopy,
+} from "./outbox-status";
 import {
   adjustStudioDraft,
   agentControlOutbox,
@@ -463,7 +470,7 @@ export function Workbench() {
         }
       } catch (error) {
         failed += 1;
-        const message = describeSyncNetworkError(error);
+        const message = describeSaleSyncError(describeSyncNetworkError(error));
         if (item.kind === "agent_control") await markAgentControlError<PersistedState>(item, message).catch(() => undefined);
         else await markOutboxError<PersistedState>(item, message).catch(() => undefined);
         break;
@@ -1450,10 +1457,8 @@ export function Workbench() {
         demoGeneration
           ? `Venta ficticia guardada exactamente por ${formatClp(amountClp)} mediante ${paymentMethod ? paymentLabels[paymentMethod] : "queda fiado"}. Comprobante append-only listo; no se usó la red.`
           : !API_BASE
-            ? "Guardado solo en este dispositivo · servidor de sincronización no configurado."
-            : online
-              ? "Guardado localmente · carga en cola para subir al servidor."
-              : "Guardado localmente · carga en cola hasta que vuelva internet.",
+            ? SALE_LOCAL_ONLY
+            : saleQueuedNotice(online),
         "accepted",
       );
       if (online && !demoGeneration) void synchronize();
@@ -1844,10 +1849,15 @@ export function Workbench() {
                 <span><strong>Comprobante local demo {activity.receipt.slice(-8)}</strong> · {SYNTHETIC_DEMO_LABEL}</span>
                 <span>Historial local append-only: este registro no se edita y nunca se enviará por red.</span>
               </> : <>
-                {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}. Esto no es un respaldo.</span>}
-                {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola para subir al servidor</span>}
-                {activity.syncStatus === "error" && <span>Error al subir: {activity.syncError ?? "no se pudo conectar"} <button type="button" onClick={() => void synchronize()}>Reintentar carga</button></span>}
-                {activity.syncStatus === "denied" && <span>{activity.denialReceipt ? describeDenial(activity.denialReceipt) : "No quedó guardado. Ajusta el permiso o el límite en Control de agentes y crea un registro nuevo."}</span>}
+                <span>
+                  {saleStatusCopy({
+                    syncStatus: activity.syncStatus,
+                    syncError: activity.syncError,
+                    remoteReceiptId: activity.remoteReceiptId,
+                    denialReceipt: activity.denialReceipt,
+                  })}
+                  {saleRetryAction(activity.syncStatus) ? <> <button type="button" onClick={() => void synchronize()}>{SALE_RETRY_ACTION}</button></> : null}
+                </span>
               </>}
             </article>
           ))}

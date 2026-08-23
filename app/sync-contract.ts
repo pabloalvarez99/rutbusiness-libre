@@ -413,7 +413,11 @@ export function describeSyncOutcome(outcome: SyncOutcome): string {
   const confirmed = outcome.confirmedFinancial + outcome.confirmedControls;
   const facts: string[] = [];
   if (confirmed > 0) facts.push(`${confirmed} cambio${confirmed === 1 ? "" : "s"} confirmado${confirmed === 1 ? "" : "s"} por el servidor`);
-  if (outcome.deniedFinancial > 0) facts.push(`${outcome.deniedFinancial} registro${outcome.deniedFinancial === 1 ? "" : "s"} rechazado${outcome.deniedFinancial === 1 ? "" : "s"} con recibo`);
+  if (outcome.deniedFinancial > 0) {
+    facts.push(outcome.deniedFinancial === 1
+      ? "1 movimiento no se aceptó; no es un fallo de envío"
+      : `${outcome.deniedFinancial} movimientos no se aceptaron; no es un fallo de envío`);
+  }
   facts.push(outcome.pending > 0
     ? `${outcome.pending} cambio${outcome.pending === 1 ? " sigue" : "s siguen"} en la cola local`
     : "no quedan cambios en la cola local");

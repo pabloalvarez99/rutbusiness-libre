@@ -67,8 +67,10 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /className="review-amount"/);
   assert.match(workbench, /reviewErrors\(draft\)/);
   assert.match(workbench, /recordedReceipt\(/);
-  assert.match(workbench, /describeDenial\(activity\.denialReceipt\)/);
+  assert.match(workbench, /saleStatusCopy\(/);
+  assert.match(workbench, /saleRetryAction\(activity\.syncStatus\)/);
   assert.doesNotMatch(workbench, /Rechazado por el kernel/);
+  assert.doesNotMatch(workbench, /activity\.syncError \?\?/);
   assert.match(workbench, /aria-invalid=\{Boolean\(draftErrors\.description\)\}/);
   assert.match(workbench, /proposal-description-error/);
   assert.match(workbench, /document\.getElementById\(`proposal-\$\{firstError\}`\)\?\.focus/);
@@ -124,6 +126,10 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /enteredSpaceNotice\(/);
   assert.match(css, /outline: 3px solid #fff/);
   assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
+  assert.match(css, /\.sync-record\.queued \{/);
+  assert.match(css, /\.sync-record\.error \{/);
+  assert.match(css, /\.sync-record\.denied \{/);
+  assert.doesNotMatch(css, /\.sync-record\.error, \.sync-record\.denied/);
   assert.match(css, /\.review-hero \{/);
   assert.match(css, /\.proposal \.review-amount \{[^}]*min-height: 56px/s);
   assert.match(css, /\.proposal-actions \{[^}]*position: sticky; bottom: 0/s);
@@ -181,6 +187,9 @@ test("critical text and the two-tone focus indicator meet static contrast thresh
     ["#4e3c18", "#fff9e9"],
     ["#18231f", "#edf4ed"],
     ["#18231f", "#f7f6f1"],
+    ["#46514c", "#fffaf0"],
+    ["#46514c", "#fff9e9"],
+    ["#46514c", "#fff5f1"],
   ];
   for (const [foreground, background] of textPairs) {
     assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background} must be at least 4.5:1`);
