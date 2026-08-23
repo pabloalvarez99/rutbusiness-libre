@@ -73,5 +73,5 @@ test("Vercel output includes critical PWA assets and complete styling", async ()
     await Promise.all(chunkFiles.map((file) => readOutput(`static/_next/static/chunks/${file}`)))
   ).join("\n");
   assert.doesNotMatch(javascript, /127\.0\.0\.1:8080/);
-  assert.match(javascript, /servidor de sincronizaci[oó]n no configurado/i);
+  assert.match(javascript, /Sin servidor de sincronizaci[oó]n configurado/i);
 });

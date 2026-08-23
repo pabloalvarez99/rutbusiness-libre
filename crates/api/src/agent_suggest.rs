@@ -437,6 +437,26 @@ const fn kind_label(kind: IntentKind) -> &'static str {
     }
 }
 
+/// Same whole-CLP shape the app prints (`$1.234.567`), so a note the shop owner reads
+/// next to a review or a receipt never shows a bare, ungrouped number. The screen owner
+/// is `formatClp` in `app/financial-contract.ts`; this keeps the API notes in step.
+fn format_clp(amount: i64) -> String {
+    let negative = amount < 0;
+    let digits = amount.unsigned_abs().to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 2);
+    if negative {
+        grouped.push('-');
+    }
+    grouped.push('$');
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 const fn payment_label(method: PaymentMethod) -> &'static str {
     match method {
         PaymentMethod::Efectivo => "efectivo",
@@ -639,7 +659,8 @@ pub fn normalize(
         ([only], proposed) => {
             if proposed.is_some_and(|amount| amount != *only) {
                 notes.push(format!(
-                    "Usé el único monto de tu mensaje ({only} CLP) en vez del que propuso el modelo."
+                    "Usé el único monto de tu mensaje ({}) en vez del que propuso el modelo.",
+                    format_clp(*only)
                 ));
             }
             Some(*only)
@@ -720,8 +741,8 @@ pub fn normalize(
         && amount > assignment.budget.max_command_clp
     {
         notes.push(format!(
-            "El monto supera el tope de {} CLP por registro; el kernel lo rechazará.",
-            assignment.budget.max_command_clp
+            "El monto supera el tope de {} por registro; el kernel lo rechazará.",
+            format_clp(assignment.budget.max_command_clp)
         ));
     }
     if assignment.executed_commands >= assignment.budget.max_commands {
@@ -1162,6 +1183,31 @@ mod tests {
         assert_eq!(suggestion.confidence, 0.5);
         assert!(!suggestion.explanation.is_empty());
         assert!(!suggestion.capability_granted);
+    }
+
+    #[test]
+    fn a_note_prints_pesos_the_way_the_screen_does() {
+        assert_eq!(format_clp(0), "$0");
+        assert_eq!(format_clp(999), "$999");
+        assert_eq!(format_clp(4_500), "$4.500");
+        assert_eq!(format_clp(1_234_567), "$1.234.567");
+        assert_eq!(format_clp(-3_000), "-$3.000");
+        assert_eq!(format_clp(i64::MAX), "$9.223.372.036.854.775.807");
+
+        let agent = assignment(&[Capability::RecordSales], 20_000);
+        let suggestion = normalize(
+            &serde_json::json!({ "kind": "sale", "amount_clp": 90_000, "payment_method": "efectivo", "confidence": 0.9 }),
+            &agent,
+            "vendi un horno por 90000 en efectivo",
+        );
+        let note = suggestion
+            .notes
+            .iter()
+            .find(|note| note.contains("supera el tope"))
+            .expect("el tope se avisa");
+        assert!(note.contains("$20.000"), "{note}");
+        assert!(!note.contains("20000"), "{note}");
+        assert!(!note.contains(" CLP"), "{note}");
     }
 
     #[test]

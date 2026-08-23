@@ -127,7 +127,7 @@ test("warnings surface every reason the kernel would refuse the draft", () => {
     capability_granted: false,
     within_command_budget: false,
     confidence: 0.4,
-    notes: ["El monto supera el tope de 5000 CLP por registro; el kernel lo rechazará."],
+    notes: ["El monto supera el tope de $5.000 por registro; el kernel lo rechazará."],
   });
   const warnings = suggestionWarnings(denied);
   assert.equal(warnings.length, 3);

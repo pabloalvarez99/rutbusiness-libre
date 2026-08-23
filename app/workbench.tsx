@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { CSSProperties, ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   acknowledgeAgentControl,
   acknowledgeDeniedOutboxItem,
@@ -310,6 +310,20 @@ function id() {
 
 function formatCanonicalClp(value: string) {
   return formatClp(BigInt(value));
+}
+
+/**
+ * Every peso on screen goes through `formatClp` and then through this: tabular figures,
+ * no break inside the number, and a size that steps down for a long amount instead of
+ * overflowing a phone. `display` is for the standalone amounts, not money inside a sentence.
+ */
+function Money({ children, display = true }: { children: string; display?: boolean }) {
+  return (
+    <span
+      className={display ? "money money-display" : "money"}
+      style={display ? { "--money-chars": children.length } as CSSProperties : undefined}
+    >{children}</span>
+  );
 }
 
 function emptyDraft(kind: IntentKind): Draft {
@@ -1782,8 +1796,8 @@ export function Workbench() {
               <article className="demo-agent-proposal" aria-labelledby="demo-agent-proposal-title">
                 <div>
                   <h3 id="demo-agent-proposal-title">Una propuesta acotada del agente</h3>
-                  <p>Registrar “{SYNTHETIC_DEMO_GUIDED_SALE.description}” por <strong>{formatClp(SYNTHETIC_DEMO_GUIDED_SALE.amountClp)}</strong> mediante <strong>transferencia</strong>.</p>
-                  <p className="demo-limits">Grant aislado: solo ventas · máximo {formatClp(agent?.maxCommandClp ?? 0)} por registro · presupuesto de {agent?.maxCommands ?? 0} registros ficticios.</p>
+                  <p>Registrar “{SYNTHETIC_DEMO_GUIDED_SALE.description}” por <strong><Money>{formatClp(SYNTHETIC_DEMO_GUIDED_SALE.amountClp)}</Money></strong> mediante <strong>transferencia</strong>.</p>
+                  <p className="demo-limits">Grant aislado: solo ventas · máximo <Money display={false}>{formatClp(agent?.maxCommandClp ?? 0)}</Money> por registro · presupuesto de {agent?.maxCommands ?? 0} registros ficticios.</p>
                 </div>
                 {!guidedDemoSaleSaved
                   ? <button className="primary-button demo-review-sale" type="button" disabled={Boolean(draft)} onClick={(event) => reviewGuidedDemoSale(event.currentTarget)}>Revisar venta ficticia exacta</button>
@@ -1849,7 +1863,7 @@ export function Workbench() {
           })}
           {spaceActivities.map((activity) => (
             <article id={`receipt-history-${activity.id}`} className={`sync-record ${activity.syncStatus} ${demoMode ? "demo-receipt" : ""}`} key={activity.id} tabIndex={-1} aria-label={`Comprobante e historial de ${labels[activity.kind]} por ${formatClp(activity.amountClp)}`} data-demo-receipt={demoMode ? activity.receipt : undefined}>
-              <strong>{formatClp(activity.amountClp)}</strong>
+              <strong><Money>{formatClp(activity.amountClp)}</Money></strong>
               <span>{labels[activity.kind]}{activity.person ? ` · ${activity.person}` : ""} · {paymentLine(activity.kind, activity.paymentMethod)}</span>
               <span>{activity.description}</span>
               {demoMode ? <>
@@ -1919,7 +1933,7 @@ export function Workbench() {
               <h2 ref={proposalTitleRef} id="proposal-title" tabIndex={-1}>Confirma el movimiento exacto</h2>
               <div className="review-hero">
                 <label htmlFor="proposal-amount">Monto en pesos</label>
-                {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
+                {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · <Money>{formatClp(reviewAmount.amount)}</Money></strong></p>}
                 <input id="proposal-amount" className="review-amount" inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" aria-invalid={Boolean(draftErrors.amount)} aria-describedby={amountFeedback ? "proposal-amount-feedback" : undefined} onChange={(event) => updateDraft({ amount: event.target.value, amountIssue: undefined }, "amount")} />
                 {amountFeedback && <span className={draftErrors.amount ? "field-error" : "field-hint"} id="proposal-amount-feedback">{amountFeedback}</span>}
                 <p className="proposal-summary">{summarizeDraft(draft)}</p>
@@ -2145,7 +2159,7 @@ export function Workbench() {
                   <dl>{reportTotalLines(localReport.totals, formatCanonicalClp).map((line) => (
                     <div className={`report-total report-total-${line.key}`} key={line.key}>
                       <dt>{line.label}</dt>
-                      <dd>{line.amount}</dd>
+                      <dd><Money>{line.amount}</Money></dd>
                     </div>
                   ))}</dl>
                 </section>
@@ -2158,7 +2172,7 @@ export function Workbench() {
                       <span>{reportEventCount(entry.acceptedEvents)}</span>
                     </div>
                     <dl>{reportBreakdownLines(entry, formatCanonicalClp).map((line) => (
-                      <div key={line.label}><dt>{line.label}</dt><dd>{line.amount}</dd></div>
+                      <div key={line.label}><dt>{line.label}</dt><dd><Money>{line.amount}</Money></dd></div>
                     ))}</dl>
                   </li>)}</ul>
                 </section>
@@ -2177,7 +2191,7 @@ export function Workbench() {
                       aria-setsize={reportLedgerPage.total}
                     >
                       <header>
-                        <strong>{formatCanonicalClp(row.amountClp)}</strong>
+                        <strong><Money>{formatCanonicalClp(row.amountClp)}</Money></strong>
                         <span>{reportKindLabel(row.kind)} · {reportMovementLabel(row.movement)}</span>
                       </header>
                       <p>{row.description}{row.person ? ` · ${row.person}` : ""}</p>
@@ -2228,7 +2242,7 @@ export function Workbench() {
                   aria-posinset={reportPendingLedgerPage.start + index}
                   aria-setsize={reportPendingLedgerPage.total}
                 >
-                  <strong>{formatCanonicalClp(row.amountClp)}</strong>
+                  <strong><Money>{formatCanonicalClp(row.amountClp)}</Money></strong>
                   <span>Orden local {row.enqueueOrdinal} · {reportKindLabel(row.kind)} · {row.status === "error" ? `Error de carga: ${row.error}` : "En cola local"} · {row.agentName}</span>
                   <button type="button" onClick={() => drillDownToReceipt(row)}>Ver ficha y comprobante local</button>
                 </li>)}</ol>

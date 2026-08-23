@@ -1,8 +1,28 @@
 import type { IntentKind, PaymentMethod } from "./sync-contract.ts";
 
-/** One place formats whole CLP for the screen, so a review, a receipt and a chat line agree. */
+/**
+ * One place formats whole CLP for the screen, so a review, a receipt, an informe, a
+ * budget and a chat line all agree: `$` first, dots every three digits, never a cent.
+ * It is built by hand instead of asking `Intl` so the shape cannot drift with the
+ * runtime's locale data, and so a non-integer can never be rounded into a peso quietly.
+ */
 export function formatClp(value: number | bigint): string {
-  return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(value);
+  if (typeof value === "number" && !Number.isInteger(value)) {
+    throw new TypeError("CLP en pantalla debe ser un entero de pesos");
+  }
+  const negative = value < 0;
+  const digits = (negative ? -value : value).toString();
+  return `${negative ? "-" : ""}$${groupClpDigits(digits)}`;
+}
+
+/** Dots every three digits, the same grouping `parseClpInput` reads back. */
+export function groupClpDigits(digits: string): string {
+  let grouped = "";
+  for (let index = 0; index < digits.length; index += 1) {
+    if (index > 0 && (digits.length - index) % 3 === 0) grouped += ".";
+    grouped += digits[index];
+  }
+  return grouped;
 }
 
 export const intentLabels: Record<IntentKind, string> = {

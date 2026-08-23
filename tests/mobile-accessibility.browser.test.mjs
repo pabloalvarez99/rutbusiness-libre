@@ -305,6 +305,33 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   })()`);
   await waitForBrowserValue(client, "document.querySelector('.review-total')?.textContent.includes('$4.500')");
   assert.match(await client.evaluate("document.querySelector('.review-total').textContent"), /Venta.*\$4\.500/s);
+
+  // An absurd amount still reads as money on a phone: one line, tabular figures, inside the screen.
+  const typeAmount = (text) => client.evaluate(`(() => {
+    const input = document.querySelector('#proposal-amount');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  await typeAmount("9007199254740991");
+  await waitForBrowserValue(client, "document.querySelector('.review-total')?.textContent.includes('$9.007.199.254.740.991')");
+  assert.deepEqual(await client.evaluate(`(() => {
+    const money = document.querySelector('.review-total .money');
+    const style = getComputedStyle(money);
+    const rect = money.getBoundingClientRect();
+    const ceiling = Number.parseFloat(getComputedStyle(document.querySelector('.review-total')).fontSize);
+    return {
+      lines: money.getClientRects().length,
+      figures: style.fontVariantNumeric,
+      wrap: style.whiteSpace,
+      inside: rect.left >= -1 && rect.right <= innerWidth + 1,
+      stepsDown: Number.parseFloat(style.fontSize) < ceiling * 2,
+      page: document.documentElement.scrollWidth <= innerWidth,
+    };
+  })()`), { lines: 1, figures: "tabular-nums", wrap: "nowrap", inside: true, stepsDown: true, page: true });
+  await typeAmount("4500");
+  await waitForBrowserValue(client, "document.querySelector('.review-total')?.textContent.includes('$4.500')");
   await client.evaluate("document.querySelector('.proposal button[type=submit]').click(); true");
   await waitForBrowserValue(client, "!document.querySelector('.proposal')");
   await waitForBrowserValue(client, "document.activeElement.getAttribute('aria-label')?.includes('Crear ficha de venta')");
