@@ -142,7 +142,7 @@ test("local backup dialog exports and guarded-restores offline with keyboard, an
   const inputNode = await client.send("DOM.querySelector", { nodeId: documentNode.root.nodeId, selector: "#backup-file" });
   await client.send("DOM.setFileInputFiles", { nodeId: inputNode.nodeId, files: [downloaded] });
   await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-preview'))");
-  assert.match(await client.evaluate("document.querySelector('.backup-preview').textContent"), /Feria del sábado.*rutbusiness\.pwa-local-backup\.v1.*Checksum.*Correcto.*2 agentes/su);
+  assert.match(await client.evaluate("document.querySelector('.backup-preview').textContent"), /Feria del sábado.*rutbusiness\.pwa-local-backup\.v2.*Checksum.*Correcto.*2 agentes/su);
   assert.equal(await client.evaluate("document.querySelector('.backup-actions .primary-button').disabled"), true);
   assert.match(await client.evaluate("document.querySelector('.backup-dialog .sr-only[role=status]').textContent"), /Archivo válido.*Revisa el resumen/su);
 

@@ -2,7 +2,7 @@
 
 Hay dos adaptadores locales con el mismo contrato lógico estricto —scope cerrado, dinero canónico, conteos, SHA-256, validación completa y destino vacío— pero transportes honestamente distintos:
 
-- la PWA exporta su estado browser-local como `rutbusiness.pwa-local-backup.v1` desde **Respaldo local**;
+- la PWA escribe su estado browser-local como `rutbusiness.pwa-local-backup.v2` desde **Respaldo local** y lee además v1 mediante un adapter explícito;
 - el storage SQL v2 opt-in usa `rutbusiness.backup-bundle.v2` y el CLI de este documento.
 
 No son byte-idénticos ni importables entre sí: la PWA conserva conversaciones, propuestas revisadas, outbox y estado ACK v1 que no existen en el corpus SQL v2; SQL conserva historia/grants/feed v2 que la PWA no inventa. Ninguno es backup continuo, réplica, disaster recovery, archivo tributario/legal, cifrado, firma ni custodia cloud.
@@ -16,6 +16,27 @@ El navegador crea primero un `Blob` completo y descarga un nombre seguro `rutbus
 Restore lee y valida el archivo entero antes de escribir: forma/versiones/scope, nombres sin traversal, IDs únicos, dinero/medios/revisiones, ACK/secuencias/FIFO, idempotencia ligada al payload, conteos y todos los digests. Muestra espacio, fecha, versión, conteos y checksum; luego exige confirmar que no combina historial. La transacción IndexedDB (o el único envelope fallback) solo publica estado+outbox+ordinal si el perfil local está genuinamente vacío. Un perfil ocupado siempre falla: no hay overwrite ni merge. Tras commit relee el adapter y compara el digest lógico con la fuente. Todo funciona sin red.
 
 Un error de archivo o de escritura deja los hechos previos intactos y se informa en español. Para repetir un restore, usar otro perfil/navegador local vacío; borrar datos existentes no forma parte de este flujo.
+
+## Compatibilidad PWA y fixtures golden
+
+La matriz es cerrada y vive en `LOCAL_BACKUP_COMPATIBILITY`:
+
+- reader actual acepta `rutbusiness.pwa-local-backup.v1` únicamente con `rutbusiness.pwa-local-state.v2`; lo valida bajo sus digests originales y adapta en memoria al esquema actual antes de abrir la transacción;
+- reader/writer actual usa `rutbusiness.pwa-local-backup.v2` únicamente con `rutbusiness.pwa-local-state.v3`;
+- cualquier versión futura, versión saltada o pareja protocolo/esquema cruzada falla antes de mutar;
+- el reader v1 anterior exige literalmente protocolo v1, por lo que encuentra un v2 y lo rechaza antes de restore: no intenta importar secciones parcialmente.
+
+`fixtures/pwa-backup/rutbusiness.pwa-local-backup.v1.json` y `rutbusiness.pwa-local-backup.v2.json` son los goldens de todas las versiones soportadas. El test restaura v1, vuelve a exportar v2 y prueba equivalencia del digest lógico adaptado.
+
+## Recuperación segura de una actualización PWA
+
+1. Antes de activar cuando sea posible, descarga una copia local verificada de cada espacio y conserva los archivos originales privados. El writer pasa por el mismo reader estricto antes de ofrecer la descarga; una verificación adicional puede hacerse seleccionando el archivo hasta ver checksum correcto, sin confirmar restore.
+2. Termina la ficha o backup abierto. Si aparece el aviso de pestaña stale, cierra solo las otras pestañas de RutBusiness y pulsa **Volver a intentar**. No borres datos del sitio, IndexedDB, localStorage ni caches para “desbloquear”.
+3. Si la activación o reload se interrumpe, abre de nuevo la versión actual y deja que el journal determine `not-started`, `prepared` reintentable o `committed`. Reintenta hacia adelante; no despliegues un cliente anterior para escribir sobre schema v3.
+4. Si preflight denuncia corrupción, deja de registrar movimientos en ese perfil y conserva el perfil/directorio del navegador completo y los backups originales. No uses DevTools para editar filas ni elimines la base. Recupera con código actual restaurando un backup verificado en un perfil/navegador local nuevo y vacío.
+5. Si hace falta retirar visualmente un release, se puede volver a servir el asset anterior, pero ese cliente debe permanecer sin escribir si rechaza la versión local nueva. El rollback de datos soportado es volver a una fuente local intacta o restaurar un archivo verificado en destino vacío; nunca downgrade rewriting, overwrite, merge, database deletion ni rollback automático.
+
+Los caches del service worker no contienen la historia económica autoritativa. Eliminarlos tampoco es un procedimiento de recuperación de datos y puede empeorar la operación offline. Un backup manual sigue siendo una sola copia local sin cifrar, no nube.
 
 ## SQL v2: contrato de bundle
 

@@ -15,15 +15,16 @@ function contrast(foreground, background) {
 }
 
 test("mobile transaction source keeps durable scope and explicit accessibility semantics", async () => {
-  const [workbench, css] = await Promise.all([
+  const [workbench, css, pwaUpgrade] = await Promise.all([
     readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
+    readFile(new URL("../app/pwa-upgrade.ts", import.meta.url), "utf8"),
   ]);
 
   assert.match(workbench, /aria-expanded=\{menuOpen\}/);
   assert.match(workbench, /aria-controls="mobile-navigation"/);
   assert.match(workbench, /role=\{menuOpen \? "dialog" : "navigation"\}/);
-  assert.match(workbench, /inert=\{menuOpen \|\| studioOpen \|\| backupOpen \? true : undefined\}/);
+  assert.match(workbench, /inert=\{!migrationReady \|\| menuOpen \|\| studioOpen \|\| backupOpen \? true : undefined\}/);
   assert.match(workbench, /aria-current=\{current \? "page"/);
   assert.match(workbench, /aria-current=\{current \? "true"/);
   assert.match(workbench, /activity\.agentAssignmentId === agent\?\.id/);
@@ -41,7 +42,10 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /document\.getElementById\(`proposal-\$\{firstError\}`\)\?\.focus/);
   assert.match(workbench, /La ficha conserva tus valores para reintentar/);
   assert.doesNotMatch(workbench, /className="thread" aria-live/);
-  assert.equal((workbench.match(/aria-live="polite"/g) ?? []).length, 1);
+  assert.equal((workbench.match(/aria-live="polite"/g) ?? []).length, 2);
+  assert.match(workbench, /Preparar actualización/);
+  assert.match(workbench, /Recargar cuando termine/);
+  assert.match(pwaUpgrade, /no se hará automáticamente/);
 
   assert.match(workbench, /registro interno/);
   assert.match(workbench, /queda primero en este dispositivo/);

@@ -23,6 +23,9 @@ import type { ValidatedLocalBackup } from "./local-backup";
 import { inferFinancialReview, parseClpInput } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
 import { SyncDrainScheduler } from "./sync-scheduler";
+import { LocalUpgradeError } from "./local-migrations";
+import { registerPwaUpgrade } from "./pwa-upgrade";
+import type { PwaUpgradeController, PwaUpgradeState } from "./pwa-upgrade";
 import {
   describeSyncOutcome,
   fetchJsonWithTimeout,
@@ -171,6 +174,9 @@ export function Workbench() {
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupAnnouncement, setBackupAnnouncement] = useState("");
   const [backupSucceeded, setBackupSucceeded] = useState(false);
+  const [upgradeState, setUpgradeState] = useState<PwaUpgradeState>({ phase: "idle", message: "", action: null });
+  const [migrationReady, setMigrationReady] = useState(false);
+  const upgradeControllerRef = useRef<PwaUpgradeController | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuCloseRef = useRef<HTMLButtonElement>(null);
   const studioCloseRef = useRef<HTMLButtonElement>(null);
@@ -316,15 +322,31 @@ export function Workbench() {
 
   useEffect(() => {
     let active = true;
-    void loadLocalState<PersistedState>().then((state) => {
-      if (!active) return;
-      setOnline(navigator.onLine);
-      applyStoredState(state);
-      if (navigator.onLine) void synchronize();
-    }).catch(() => {
-      if (!active) return;
-      setNotice("No pudimos leer los datos anteriores; no se borró nada");
-    });
+    const loadAndRegister = async () => {
+      try {
+        const state = await loadLocalState<PersistedState>();
+        if (!active) return;
+        setOnline(navigator.onLine);
+        applyStoredState(state);
+        setMigrationReady(true);
+        // Register only after the sole migration owner proved its committed
+        // journal. Registration/activation never participates in data writes.
+        upgradeControllerRef.current = await registerPwaUpgrade({
+          onState: (next) => { if (active) setUpgradeState(next); },
+        });
+        if (navigator.onLine) void synchronize();
+      } catch (error) {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : "No pudimos leer los datos anteriores; no se borró nada";
+        setMigrationReady(false);
+        setNotice("No pudimos abrir los datos anteriores; no se borró nada.");        setUpgradeState({
+          phase: "blocked",
+          message: error instanceof LocalUpgradeError ? message : `${message}. Conserva este dispositivo y vuelve a intentar.`,
+          action: "retry",
+        });
+      }
+    };
+    void loadAndRegister();
     const connect = () => { setOnline(true); setNotice("Volvió internet. Reintentando la carga en cola…"); void synchronize(); };
     const disconnect = () => { setOnline(false); setNotice("Sin internet. Puedes seguir trabajando; cada carga quedará en cola."); };
     window.addEventListener("online", connect);
@@ -337,9 +359,10 @@ export function Workbench() {
       const message = event.data;
       if (navigator.onLine && message && typeof message === "object" && "type" in message && message.type === "enqueue") void synchronize();
     };
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => {
       active = false;
+      upgradeControllerRef.current?.dispose();
+      upgradeControllerRef.current = null;
       channel?.close();
       window.removeEventListener("online", connect);
       window.removeEventListener("offline", disconnect);
@@ -803,6 +826,30 @@ export function Workbench() {
     }
   }
 
+  async function handleUpgradeAction() {
+    if (upgradeState.phase === "activating") return;
+    try {
+      const controller = upgradeControllerRef.current;
+      if (!controller) {
+        setUpgradeState({ phase: "activating", message: "Reintentando la verificación local…", action: null });
+        const stored = await loadLocalState<PersistedState>();
+        applyStoredState(stored);
+        setMigrationReady(true);
+        upgradeControllerRef.current = await registerPwaUpgrade({ onState: setUpgradeState });
+        return;
+      }
+      if (upgradeState.action === "activate") await controller.activate();
+      else if (upgradeState.action === "reload") await controller.reload();
+      else await controller.retry();
+    } catch (error) {
+      setUpgradeState({
+        phase: "blocked",
+        message: `${error instanceof Error ? error.message : "No se pudo continuar"}. No se recargó ni se borró nada.`,
+        action: "retry",
+      });
+    }
+  }
+
   const reviewAmount = draft ? parseClpInput(draft.amount) : null;
   const studioMaxAmount = studioDraft ? parseClpInput(studioDraft.maxCommandClp) : null;
   const kindFeedback = draft ? draftErrors.kind ?? draft.kindIssue : undefined;
@@ -812,13 +859,27 @@ export function Workbench() {
 
   return (
     <main className="shell">
+      {upgradeState.phase !== "idle" && (
+        <section
+          className={`upgrade-notice ${upgradeState.phase}`}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          inert={menuOpen || studioOpen || backupOpen ? true : undefined}
+        >
+          <span>{upgradeState.message}</span>
+          {upgradeState.action && <button type="button" onClick={() => void handleUpgradeAction()}>
+            {upgradeState.action === "activate" ? "Preparar actualización" : upgradeState.action === "reload" ? "Recargar cuando termine" : "Volver a intentar"}
+          </button>}
+        </section>
+      )}
       <aside
         id="mobile-navigation"
         className={`sidebar ${menuOpen ? "open" : ""}`}
         role={menuOpen ? "dialog" : "navigation"}
         aria-modal={menuOpen ? "true" : undefined}
         aria-labelledby="sidebar-title"
-        inert={studioOpen || backupOpen ? true : undefined}
+        inert={!migrationReady || studioOpen || backupOpen ? true : undefined}
       >
         <div className="sidebar-top">
           <div className="brand" id="sidebar-title"><span className="brand-mark" aria-hidden="true">R</span><span>rutbusiness · espacios y agentes</span></div>
@@ -856,7 +917,7 @@ export function Workbench() {
         <div className="connection"><span className={online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{online ? "Con internet" : "Trabajando sin internet"}<small>{pendingSync} en cola para subir</small></div>
       </aside>
 
-      <section className="conversation" aria-labelledby="page-title" inert={menuOpen || studioOpen || backupOpen ? true : undefined}>
+      <section className="conversation" aria-labelledby="page-title" inert={!migrationReady || menuOpen || studioOpen || backupOpen ? true : undefined}>
         <header className="mobile-header">
           <button
             ref={menuTriggerRef}

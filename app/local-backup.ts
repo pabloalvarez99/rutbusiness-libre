@@ -5,6 +5,7 @@ import {
 } from "./local-store.ts";
 import type { LocalRecoverySnapshot, LocalRestoreOptions } from "./local-store.ts";
 import { validateAck, validateDenialReceipt } from "./sync-contract.ts";
+import { beginLocalOperation } from "./local-operation.ts";
 import type {
   Capability,
   DenialReceipt,
@@ -14,9 +15,17 @@ import type {
   SyncAck,
 } from "./sync-contract.ts";
 
-export const LOCAL_BACKUP_VERSION = "rutbusiness.pwa-local-backup.v1";
+export const LEGACY_LOCAL_BACKUP_VERSION = "rutbusiness.pwa-local-backup.v1";
+export const LOCAL_BACKUP_VERSION = "rutbusiness.pwa-local-backup.v2";
 export const LOCAL_BACKUP_CANONICALIZATION = "rutbusiness.canonical-json.nfc.v1";
-export const LOCAL_STATE_SCHEMA_VERSION = "rutbusiness.pwa-local-state.v2";
+export const LEGACY_LOCAL_STATE_SCHEMA_VERSION = "rutbusiness.pwa-local-state.v2";
+export const LOCAL_STATE_SCHEMA_VERSION = "rutbusiness.pwa-local-state.v3";
+export const LOCAL_BACKUP_COMPATIBILITY = Object.freeze({
+  [LEGACY_LOCAL_BACKUP_VERSION]: LEGACY_LOCAL_STATE_SCHEMA_VERSION,
+  [LOCAL_BACKUP_VERSION]: LOCAL_STATE_SCHEMA_VERSION,
+});
+type SupportedBackupVersion = keyof typeof LOCAL_BACKUP_COMPATIBILITY;
+type SupportedStateSchemaVersion = typeof LOCAL_BACKUP_COMPATIBILITY[SupportedBackupVersion];
 const MAX_BUNDLE_BYTES = 50 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const DECIMAL = /^(0|[1-9][0-9]*)$/u;
@@ -208,9 +217,9 @@ type BackupCounts = {
 type BackupSectionDigests = Record<SectionName, string>;
 
 export type LocalBackupBundle = {
-  protocol_version: typeof LOCAL_BACKUP_VERSION;
+  protocol_version: SupportedBackupVersion;
   canonicalization: typeof LOCAL_BACKUP_CANONICALIZATION;
-  schema_version: typeof LOCAL_STATE_SCHEMA_VERSION;
+  schema_version: SupportedStateSchemaVersion;
   profile_id: string;
   space: LocalSpace;
   created_at: string;
@@ -233,6 +242,8 @@ export type ValidatedLocalBackup = {
   bundle: LocalBackupBundle;
   importedState: BrowserPersistedState;
   outbox: OutboxItem[];
+  /** Digest after the explicit legacy→current in-memory adapter. */
+  restoreLogicalDigest: string;
   preview: LocalBackupPreview;
 };
 
@@ -565,6 +576,8 @@ export async function createLocalBackup(
   emptyState: BrowserPersistedState,
   createdAt = new Date().toISOString(),
 ): Promise<{ bundle: LocalBackupBundle; contents: string; filename: string }> {
+  const finishOperation = beginLocalOperation("backup");
+  try {
   const snapshot = await readLocalRecoverySnapshot(emptyState);
   const bundle = await buildBundleFromSnapshot(snapshot, profileId, space, createdAt);
   // The writer passes through its own strict reader before any file is offered.
@@ -577,6 +590,9 @@ export async function createLocalBackup(
     contents: `${canonicalStringify(bundle)}\n`,
     filename: `rutbusiness-${slug}-${day}.respaldo-local.json`,
   };
+  } finally {
+    finishOperation();
+  }
 }
 
 function validateSpace(value: unknown): LocalSpace {
@@ -1042,8 +1058,15 @@ export async function validateLocalBackup(contents: string, expectedProfileId: s
     backupError("el JSON está truncado o mal formado; elige nuevamente el archivo original");
   }
   const record = exactObject(parsed, ["protocol_version", "canonicalization", "schema_version", "profile_id", "space", "created_at", "counts", "sections", "section_digests", "logical_digest", "bundle_digest"], "bundle");
-  if (record.protocol_version !== LOCAL_BACKUP_VERSION) backupError("la versión del formato no es compatible con esta aplicación");
-  if (record.canonicalization !== LOCAL_BACKUP_CANONICALIZATION || record.schema_version !== LOCAL_STATE_SCHEMA_VERSION) backupError("la canonicalización o el esquema no son compatibles");
+  if (record.protocol_version !== LEGACY_LOCAL_BACKUP_VERSION && record.protocol_version !== LOCAL_BACKUP_VERSION) {
+    backupError("la versión del formato no es compatible con esta aplicación; no se importó nada");
+  }
+  const protocolVersion = record.protocol_version as SupportedBackupVersion;
+  const expectedSchema = LOCAL_BACKUP_COMPATIBILITY[protocolVersion];
+  if (record.canonicalization !== LOCAL_BACKUP_CANONICALIZATION || record.schema_version !== expectedSchema) {
+    backupError("la pareja versión/esquema fue omitida o no es compatible; no se importó nada");
+  }
+  const schemaVersion = record.schema_version as SupportedStateSchemaVersion;
   const profileId = uuid(record.profile_id, "profile_id");
   if (profileId !== expectedProfileId) backupError("pertenece a otro perfil local");
   const space = validateSpace(record.space);
@@ -1060,9 +1083,9 @@ export async function validateLocalBackup(contents: string, expectedProfileId: s
   const logicalDigest = sha(record.logical_digest, "logical_digest");
   const bundleDigest = sha(record.bundle_digest, "bundle_digest");
   const bundle: LocalBackupBundle = {
-    protocol_version: LOCAL_BACKUP_VERSION,
+    protocol_version: protocolVersion,
     canonicalization: LOCAL_BACKUP_CANONICALIZATION,
-    schema_version: LOCAL_STATE_SCHEMA_VERSION,
+    schema_version: schemaVersion,
     profile_id: profileId,
     space,
     created_at: createdAt,
@@ -1086,11 +1109,19 @@ export async function validateLocalBackup(contents: string, expectedProfileId: s
   const actualCounts = countsFor(bundle.sections);
   if (canonicalStringify(actualCounts) !== canonicalStringify(bundle.counts)) backupError("los conteos no coinciden con las secciones completas");
   const restored = stateFromSections(bundle.sections, profileId, space);
+  const restoreLogicalDigest = protocolVersion === LOCAL_BACKUP_VERSION
+    ? bundle.logical_digest
+    : await sha256Canonical(logicalValue({
+      ...bundle,
+      protocol_version: LOCAL_BACKUP_VERSION,
+      schema_version: LOCAL_STATE_SCHEMA_VERSION,
+    }));
   return {
     bundle,
     importedState: restored.state,
     outbox: restored.outbox,
-    preview: { spaceName: space.name, createdAt, formatVersion: LOCAL_BACKUP_VERSION, checksum: "correcto", counts },
+    restoreLogicalDigest,
+    preview: { spaceName: space.name, createdAt, formatVersion: protocolVersion, checksum: "correcto", counts },
   };
 }
 
@@ -1112,6 +1143,8 @@ export async function restoreValidatedLocalBackup(
   defaultState: BrowserPersistedState,
   options: LocalRestoreOptions = {},
 ): Promise<string> {
+  const finishOperation = beginLocalOperation("restore");
+  try {
   const state = materializeState(validated.importedState, defaultState, validated.bundle.space.id);
   const snapshot: LocalRecoverySnapshot<BrowserPersistedState> = {
     state,
@@ -1120,14 +1153,17 @@ export async function restoreValidatedLocalBackup(
   };
   // Prove the adapter is logically lossless before opening the write transaction.
   const before = await buildBundleFromSnapshot(snapshot, validated.bundle.profile_id, validated.bundle.space, validated.bundle.created_at);
-  if (before.logical_digest !== validated.bundle.logical_digest) backupError("el adapter local cambiaría el digest lógico; no se escribió nada");
+  if (before.logical_digest !== validated.restoreLogicalDigest) backupError("el adapter explícito de versión cambiaría el digest lógico; no se escribió nada");
   await restoreLocalRecoverySnapshot(snapshot, options);
   const reloaded = await readLocalRecoverySnapshot(defaultState);
   const after = await buildBundleFromSnapshot(reloaded, validated.bundle.profile_id, validated.bundle.space, validated.bundle.created_at);
-  if (after.logical_digest !== validated.bundle.logical_digest) {
+  if (after.logical_digest !== validated.restoreLogicalDigest) {
     throw new Error("El restore terminó, pero la comprobación lógica no coincidió. No sigas trabajando y conserva el archivo original.");
   }
-  return after.logical_digest;
+  return validated.bundle.logical_digest;
+  } finally {
+    finishOperation();
+  }
 }
 
 export { isLocalRecoveryTargetEmpty };

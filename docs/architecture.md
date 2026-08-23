@@ -39,9 +39,25 @@ Comando, incremento de presupuesto, evento, recibo, ACK durable y fila de feed s
 
 No se registran rutas `/api/v2`. No hay autenticación, sync multi-dispositivo ni servicio cloud detrás del OpenAPI. `/api/v1` y la PWA conservan sus números CLP v1 y su semántica de cola; `fixtures/contracts/v1-api-golden.json` congela por HTTP sus cuatro comandos, control, ACKs, errores, grants, presupuestos, medios de pago, dinero, idempotencia, recibos, conciliación y reinicio. Operación de los transportes locales en `docs/backup-restore.md` y `docs/postgresql.md`.
 
+## Evolución browser-local y ciclo de la PWA
+
+`app/local-migrations.ts` es el único dueño de versión browser-local. El nombre físico histórico sigue siendo `rutbusiness-local-v1`; el número monotónico actual es IndexedDB 3. Su inventario es explícito:
+
+- v1: stores `state` (un snapshot visible completo) y `outbox` (comandos económicos/control con idempotencia);
+- v2: añade `meta`, ordinal FIFO y coordinadores `drain:<profile>` con fence/pending del scheduler;
+- v3: conserva esos hechos, normaliza todo FIFO legado y añade `local-schema` más el journal `schema-migration:2:3`.
+
+El paso v1→v2 y el paso v2→v3 están codificados en orden, no descubiertos por un framework. Antes de tocar la forma, el owner valida el contrato viejo completo y calcula un SHA-256 canónico con conteos de estado, economía/ACK, agentes/cambios/grants/presupuestos, memoria, outbox, scheduler y metadata allowlisted de backup. v2→v3 publica primero un checkpoint `prepared`; el `versionchange` vuelve a calcularlo y transforma outbox+ordinal+journal `committed` en una sola transacción. Abort, excepción, cuota y crash dejan v2 y su checkpoint reintentable; pérdida de respuesta posterior al commit se reconoce al reabrir. Una versión futura falla como downgrade, sin reescritura.
+
+El fallback `localStorage` mantiene el envelope compatible `rutbusiness.local.v2`: estado, outbox, ordinal y coordinadores. Bajo su Web Lock histórico, el mismo owner valida y publica un journal separado prepared→committed; nunca reescribe el envelope económico durante esa evolución. Sigue teniendo garantías de cuota/durabilidad inferiores a IndexedDB.
+
+Cada conexión nueva cierra en `versionchange`; la autoridad durable y el versionchange serializan pestañas. Una pestaña con bundle viejo queda cercada por su apertura explícita de v2 después del commit. Un bloqueo espera un límite finito y pide en español cerrar otras pestañas; no elimina nada. Operaciones locales y backup/restore publican busy/idle por `BroadcastChannel`, sin datos de dominio.
+
+`public/sw.js` copia primero assets ya cacheados a `rutbusiness-shell-v3`, por lo que un update descargado puede terminar offline. No usa `skipWaiting` en install. El cliente solo ofrece activación manual después del journal comprometido y de quiescer operaciones; el worker relee ese journal antes de aceptar el único mensaje de activación. Reload también es manual. Una ficha, transacción o backup en curso bloquea ambas; no hay auto-update forzado. El aviso accesible no roba foco, refluye en móvil y hereda reduced-motion.
+
 ## Respaldo local de la PWA
 
-`app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v1`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales.
+`app/local-backup.ts` adapta el modelo browser existente —estado visible, outbox y ordinal durable de `app/local-store.ts`— a `rutbusiness.pwa-local-backup.v2`; no crea otro store ni un wire API. El bundle por espacio usa forma cerrada, CLP decimal-string, orden explícito, conteos, SHA-256 por sección, digest lógico y checksum completo. Allowlista actividad/propuestas, recibos/ACK/rechazos, idempotencia/FIFO, asignaciones/controles/presupuestos y memoria; excluye leases, caches, UI, sesión y credenciales. El reader conserva un adapter explícito para v1/schema local v2; fixtures golden de ambas versiones viven en `fixtures/pwa-backup/`.
 
 El reader valida todo y el scope antes de mutar. Restore exige un perfil lógico vacío y publica state+outbox+ordinal en una sola transacción IndexedDB (un envelope en fallback); no existe overwrite/merge. Luego relee por el mismo adapter y exige el digest lógico fuente. Esta operación manual y offline no cubre `RUTBUSINESS_DATA_FILE`, SQL, cifrado, cloud, agenda ni DR. El transporte no es byte-idéntico al bundle SQL porque sus dominios v1/v2 difieren; comparten las invariantes lógicas de scope, canonicalización, integridad y destino vacío.
 
@@ -62,7 +78,7 @@ Escritores/lectores concurrentes representan colas de pestañas en varios agente
 ## Capas actuales
 
 - **Web/PWA:** React 19 + vinext, conversación namespaced, Agent Studio, preview/confirmación y estados local/cola/ACK/rechazo/error.
-- **Runtime local:** `app/local-store.ts`, adapter cerrado `app/local-backup.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
+- **Runtime local:** owner único `app/local-migrations.ts`, operaciones coordinadas en `app/local-operation.ts`, `app/local-store.ts`, adapter cerrado `app/local-backup.ts` y contrato v1 puro probado en `app/sync-contract.ts`.
 - **Contratos:** `contracts/`, dueño de formas wire v2 y conformidad cross-runtime; no es un endpoint.
 - **Kernel Rust:** invariantes y decisiones puras. Recibe IDs, secuencia, tiempo, snapshot de autorización/grant/presupuesto y contexto de persistencia; no consulta HTTP, reloj, UUID, red ni disco al decidir.
 - **Aplicación Rust:** `crates/application`, genera metadatos y publica una copia candidata solo después de que `SnapshotPort` confirma persistencia.
@@ -86,7 +102,7 @@ El reinicio probado abre el mismo archivo y devuelve el ACK idéntico sin duplic
 
 ## Evolución del monorepo
 
-- `app/`: experiencia PWA y outbox v1 sin migración silenciosa.
+- `app/`: experiencia PWA, outbox v1 y migración local explícita/journaled; nunca migración silenciosa destructiva.
 - `contracts/`: contrato v2 cerrado, schemas, tipos y fixtures golden; única fuente wire.
 - `crates/kernel`: decisión pura más aggregate v1 compatible para snapshots existentes.
 - `crates/application`: orquestación candidata→port→publicación.

@@ -1,4 +1,14 @@
 import { validateAck, validateControlAck, validateDenialReceipt } from "./sync-contract.ts";
+import {
+  ensureFallbackStorageReady,
+  ensureLocalStorageReady,
+  LOCAL_FALLBACK_KEY,
+  LOCAL_FALLBACK_LOCK,
+  LOCAL_META_STORE,
+  LOCAL_OUTBOX_STORE,
+  LOCAL_STATE_STORE,
+} from "./local-migrations.ts";
+import { beginLocalOperation } from "./local-operation.ts";
 import type {
   AgentControlAck,
   AgentControlOutboxItem,
@@ -8,15 +18,13 @@ import type {
   SyncAck,
 } from "./sync-contract.ts";
 
-const DATABASE = "rutbusiness-local-v1";
-const DATABASE_VERSION = 2;
-const STATE_STORE = "state";
-const OUTBOX_STORE = "outbox";
-const META_STORE = "meta";
-const FALLBACK_KEY = "rutbusiness.local.v2";
+const STATE_STORE = LOCAL_STATE_STORE;
+const OUTBOX_STORE = LOCAL_OUTBOX_STORE;
+const META_STORE = LOCAL_META_STORE;
+const FALLBACK_KEY = LOCAL_FALLBACK_KEY;
 const ORDINAL_KEY = "enqueue-ordinal";
 const DRAIN_PREFIX = "drain:";
-const FALLBACK_LOCK = "rutbusiness.local.v2.lock";
+const FALLBACK_LOCK = LOCAL_FALLBACK_LOCK;
 export const LOCAL_CHANGE_CHANNEL = "rutbusiness.local-change.v1";
 
 type SyncState = "queued" | "confirmed" | "error" | "denied";
@@ -85,21 +93,7 @@ function hasIndexedDb(): boolean {
 }
 
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, DATABASE_VERSION);
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(STATE_STORE)) database.createObjectStore(STATE_STORE, { keyPath: "key" });
-      if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
-        const outbox = database.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
-        outbox.createIndex("spaceId", "spaceId", { unique: false });
-      }
-      if (!database.objectStoreNames.contains(META_STORE)) database.createObjectStore(META_STORE, { keyPath: "key" });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("No se pudo abrir IndexedDB"));
-    request.onblocked = () => reject(new Error("La actualización del almacenamiento local está bloqueada"));
-  });
+  return ensureLocalStorageReady();
 }
 
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
@@ -110,10 +104,18 @@ function requestValue<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {
+  const finishOperation = beginLocalOperation("transaction");
   return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error ?? new Error("Falló una escritura local"));
-    transaction.onabort = () => reject(transaction.error ?? new Error("Se canceló una escritura local"));
+    let finished = false;
+    const finish = <T>(callback: (value?: T) => void, value?: T) => {
+      if (finished) return;
+      finished = true;
+      finishOperation();
+      callback(value);
+    };
+    transaction.oncomplete = () => finish(resolve);
+    transaction.onerror = () => finish(reject, transaction.error ?? new Error("Falló una escritura local"));
+    transaction.onabort = () => finish(reject, transaction.error ?? new Error("Se canceló una escritura local"));
   });
 }
 
@@ -144,14 +146,18 @@ async function withFallbackLock<T>(operation: () => Promise<T> | T): Promise<T> 
   const lockManager = typeof navigator !== "undefined"
     ? (navigator as Navigator & { locks?: { request<R>(name: string, callback: () => Promise<R> | R): Promise<R> } }).locks
     : undefined;
-  if (lockManager) return lockManager.request(FALLBACK_LOCK, operation);
+  const guarded = () => {
+    ensureFallbackStorageReady();
+    return operation();
+  };
+  if (lockManager) return lockManager.request(FALLBACK_LOCK, guarded);
 
   const previous = fallbackTail;
   let release!: () => void;
   fallbackTail = new Promise<void>((resolve) => { release = resolve; });
   await previous;
   try {
-    return await operation();
+    return await guarded();
   } finally {
     release();
   }
@@ -275,7 +281,7 @@ function announceLocalChange(type: "enqueue" | "state"): void {
 }
 
 export async function loadLocalState<T>(): Promise<T | null> {
-  if (!hasIndexedDb()) return readFallback<T>().state;
+  if (!hasIndexedDb()) return withFallbackLock(() => readFallback<T>().state);
   const database = await openDatabase();
   try {
     const transaction = database.transaction(STATE_STORE, "readonly");
@@ -385,7 +391,10 @@ export async function restoreLocalRecoverySnapshot<T extends DurableState>(
       }
       stateStore.put({ key: "current", value: snapshot.state, updatedAt: new Date().toISOString() } satisfies StoredState<T>);
       for (const item of snapshot.outbox) outboxStore.put(item);
-      metaStore.clear();
+      // Schema journals are owned by local-migrations and must survive restore.
+      // The empty-target check proves there are no durable scheduler records;
+      // replace only the logical FIFO counter instead of clearing metadata.
+      metaStore.delete(ORDINAL_KEY);
       if (snapshot.nextEnqueueOrdinal > 0) metaStore.put({ key: ORDINAL_KEY, value: snapshot.nextEnqueueOrdinal } satisfies CounterRecord);
       if (options.conformanceFault === "before_commit") throw new Error("Interrupción de prueba antes del commit local");
       await done;

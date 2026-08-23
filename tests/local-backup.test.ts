@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, test } from "node:test";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
   canonicalStringify,
   createLocalBackup,
+  LEGACY_LOCAL_BACKUP_VERSION,
+  LEGACY_LOCAL_STATE_SCHEMA_VERSION,
+  LOCAL_BACKUP_VERSION,
   isLocalRecoveryTargetEmpty,
   restoreValidatedLocalBackup,
   sha256Canonical,
@@ -112,6 +116,35 @@ async function resign(bundle: LocalBackupBundle): Promise<void> {
 
 beforeEach(deleteDatabase);
 afterEach(deleteDatabase);
+
+test("every supported backup version has a golden fixture and the v1 adapter restores to the current logical schema", async () => {
+  const paths = [
+    "../fixtures/pwa-backup/rutbusiness.pwa-local-backup.v1.json",
+    "../fixtures/pwa-backup/rutbusiness.pwa-local-backup.v2.json",
+  ];
+  const [legacyContents, currentContents] = await Promise.all(paths.map((path) => readFile(new URL(path, import.meta.url), "utf8")));
+  const legacy = await validateLocalBackup(legacyContents, PROFILE, SPACE);
+  const current = await validateLocalBackup(currentContents, PROFILE, SPACE);
+  assert.equal(legacy.bundle.protocol_version, LEGACY_LOCAL_BACKUP_VERSION);
+  assert.equal(legacy.bundle.schema_version, LEGACY_LOCAL_STATE_SCHEMA_VERSION);
+  assert.equal(current.bundle.protocol_version, LOCAL_BACKUP_VERSION);
+  assert.notEqual(legacy.restoreLogicalDigest, legacy.bundle.logical_digest, "legacy version metadata is adapted explicitly");
+  assert.equal(current.restoreLogicalDigest, current.bundle.logical_digest);
+
+  const sourceDigest = await restoreValidatedLocalBackup(legacy, emptyState());
+  assert.equal(sourceDigest, legacy.bundle.logical_digest);
+  const reexported = await createLocalBackup(PROFILE, SPACE, emptyState(), legacy.bundle.created_at);
+  assert.equal(reexported.bundle.logical_digest, legacy.restoreLogicalDigest);
+  assert.equal(reexported.bundle.protocol_version, LOCAL_BACKUP_VERSION);
+});
+
+test("skipped backup schema pairs and future bundles fail closed before any write", async () => {
+  const contents = await readFile(new URL("../fixtures/pwa-backup/rutbusiness.pwa-local-backup.v2.json", import.meta.url), "utf8");
+  const skipped = JSON.parse(contents) as Record<string, unknown>;
+  skipped.schema_version = LEGACY_LOCAL_STATE_SCHEMA_VERSION;
+  await assert.rejects(validateLocalBackup(canonicalStringify(skipped), PROFILE, SPACE), /pareja versión\/esquema.*no se importó nada/u);
+  assert.equal(await isLocalRecoveryTargetEmpty(), true);
+});
 
 test("browser-local export/import round-trip preserves FIFO facts and the logical digest without network", async () => {
   const facts = queuedFacts();

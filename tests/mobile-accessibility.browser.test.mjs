@@ -118,6 +118,7 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await client.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 760, deviceScaleFactor: 1, mobile: true });
   await client.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
   await waitForBrowserValue(client, "Boolean(document.querySelector('.mobile-nav-trigger'))");
+  await waitForBrowserValue(client, "document.querySelector('.conversation').inert === false");
 
   const closedTree = await client.send("Accessibility.getFullAXTree");
   const closedNames = closedTree.nodes.filter((node) => !node.ignored).map((node) => node.name?.value).filter(Boolean);
