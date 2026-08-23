@@ -52,6 +52,12 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /sin mezclar historial/);
 
   assert.match(workbench, /<form className="proposal" aria-labelledby="proposal-title"/);
+  assert.match(workbench, /className="review-hero"/);
+  assert.match(workbench, /className="review-amount"/);
+  assert.match(workbench, /reviewErrors\(draft\)/);
+  assert.match(workbench, /recordedReceipt\(/);
+  assert.match(workbench, /describeDenial\(activity\.denialReceipt\)/);
+  assert.doesNotMatch(workbench, /Rechazado por el kernel/);
   assert.match(workbench, /aria-invalid=\{Boolean\(draftErrors\.description\)\}/);
   assert.match(workbench, /proposal-description-error/);
   assert.match(workbench, /document\.getElementById\(`proposal-\$\{firstError\}`\)\?\.focus/);
@@ -90,6 +96,9 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.sidebar\.open \{ visibility: visible; pointer-events: auto/);
   assert.match(css, /outline: 3px solid #fff/);
   assert.match(css, /box-shadow: 0 0 0 6px #1261a0/);
+  assert.match(css, /\.review-hero \{/);
+  assert.match(css, /\.proposal \.review-amount \{[^}]*min-height: 56px/s);
+  assert.match(css, /\.proposal-actions \{[^}]*position: sticky; bottom: 0/s);
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
   assert.match(css, /\.suggest-button \{ min-height: 48px/);
   assert.match(css, /\.empty-examples button \{[^}]*min-height: 44px/s);
@@ -124,6 +133,7 @@ test("critical text and the two-tone focus indicator meet static contrast thresh
     ["#fffefb", "#123f31"],
     ["#123f31", "#dcecdf"],
     ["#4e3c18", "#fff9e9"],
+    ["#18231f", "#edf4ed"],
   ];
   for (const [foreground, background] of textPairs) {
     assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background} must be at least 4.5:1`);

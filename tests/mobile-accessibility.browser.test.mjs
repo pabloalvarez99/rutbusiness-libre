@@ -191,6 +191,8 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await waitForBrowserValue(client, "document.activeElement.id === 'proposal-title'");
   assert.equal(await client.evaluate("document.activeElement.id"), "proposal-title");
   assert.equal(await client.evaluate("document.querySelector('.proposal').getAttribute('aria-labelledby')"), "proposal-title");
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.review-hero'))"), true);
+  assert.ok(await client.evaluate("document.querySelector('#proposal-amount').getBoundingClientRect().height") >= 44);
   assert.equal(await client.evaluate("document.querySelectorAll('.shell [aria-live]').length"), 1);
   // The home chrome keeps its own single status region, outside the workbench,
   // so the two never compete for one announcement.
@@ -198,18 +200,19 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   assert.equal(await client.evaluate("document.querySelector('.thread').hasAttribute('aria-live')"), false);
 
   await client.evaluate("document.querySelector('.proposal button[type=submit]').click(); true");
-  await waitForBrowserValue(client, "document.activeElement.id === 'proposal-description'");
+  await waitForBrowserValue(client, "document.activeElement.id === 'proposal-amount'");
   assert.deepEqual(await client.evaluate(`[...document.querySelectorAll('.proposal input[aria-invalid="true"]')].map((input) => ({
     id: input.id, describedBy: input.getAttribute('aria-describedby'), value: input.value,
   }))`), [
-    { id: "proposal-description", describedBy: "proposal-description-error", value: "" },
     { id: "proposal-amount", describedBy: "proposal-amount-feedback", value: "" },
+    { id: "proposal-description", describedBy: "proposal-description-error", value: "" },
   ]);
   assert.deepEqual(await client.evaluate(`(() => {
     const select = document.querySelector('#proposal-paymentMethod');
     return { invalid: select.getAttribute('aria-invalid'), describedBy: select.getAttribute('aria-describedby') };
   })()`), { invalid: "true", describedBy: "proposal-paymentMethod-error" });
 
+  await client.evaluate("document.querySelector('#proposal-description').focus(); true");
   await client.send("Input.insertText", { text: "Tomates del puesto" });
   await client.evaluate("document.querySelector('#proposal-amount').focus(); true");
   await client.send("Input.insertText", { text: "4500" });
@@ -247,6 +250,7 @@ test("mobile keyboard and accessibility semantics survive real browser interacti
   await client.evaluate("document.querySelector('.proposal button[type=submit]').click(); true");
   await waitForBrowserValue(client, "!document.querySelector('.proposal')");
   await waitForBrowserValue(client, "document.activeElement.getAttribute('aria-label')?.includes('Crear ficha de venta')");
+  assert.match(await client.evaluate("[...document.querySelectorAll('.message.agent .message-body')].at(-1).textContent"), /venta de \$4\.500 en efectivo/i);
   assert.match(await client.evaluate("document.querySelector('.sync-record').textContent"), /Guardado localmente.*carga en cola para subir al servidor/s);
 
   await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");

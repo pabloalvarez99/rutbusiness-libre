@@ -175,7 +175,7 @@ test("synthetic first-session walkthrough stays offline, accessible, isolated, r
     { text: "＋ Abono", disabled: true },
     { text: "＋ Gasto", disabled: true },
   ]);
-  assert.match(await first.evaluate("document.querySelector('.demo-receipt').textContent"), /\$6\.750.*efectivo.*15.01.2025.*d401.*append-only.*nunca se enviará/su);
+  assert.match(await first.evaluate("document.querySelector('.demo-receipt').textContent"), /\$6\.750.*efectivo.*15.01.2025.*d401.*append-only.*nunca se enviará/isu);
   assert.deepEqual(await first.evaluate(`([...document.querySelectorAll('.side-section')[0].querySelectorAll('.side-item')].map((item) => item.textContent.trim()))`), ["Almacén Luciérnaga · Datos ficticios / demostraciónnegocio"], "the demo profile does not list normal spaces beside synthetic data");
   const axTree = await first.send("Accessibility.getFullAXTree");
   assert.ok(axTree.nodes.some((node) => !node.ignored && node.name?.value === "Practica un resultado, sin datos reales"));

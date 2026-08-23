@@ -30,8 +30,16 @@ import {
   validateLocalBackup,
 } from "./local-backup";
 import type { ValidatedLocalBackup } from "./local-backup";
-import { formatClp, inferFinancialReview, intentLabels as labels, parseClpInput } from "./financial-contract";
+import { formatClp, inferFinancialReview, intentLabels as labels, parseClpInput, paymentLabels } from "./financial-contract";
 import type { InferredFinancialReview } from "./financial-contract";
+import {
+  describeDenial,
+  firstReviewError,
+  paymentLine,
+  recordedReceipt,
+  reviewErrors,
+} from "./financial-review";
+import type { ReviewErrors, ReviewField } from "./financial-review";
 import {
   CONVERSATION_STARTERS,
   isEmptyConversation,
@@ -101,6 +109,8 @@ type Agent = {
   pendingChangeId?: string;
 };
 type Draft = InferredFinancialReview;
+type DraftField = ReviewField;
+type DraftErrors = ReviewErrors;
 type Activity = {
   id: string;
   spaceId: string;
@@ -126,8 +136,6 @@ type Message = ConversationMessage;
 type AgentChange = { id: string; spaceId: string; assignmentId: string; syncStatus: SyncState; syncError?: string; remoteReceiptId?: string };
 type PersistedState = { activities: Activity[]; messages: Record<string, Message[]>; agents: Agent[]; agentChanges: AgentChange[]; syntheticDemo?: SyntheticDemoSession };
 type StudioDraft = { id: string; name: string; capabilities: Capability[]; maxCommandClp: string; maxCommands: string };
-type DraftField = "kind" | "description" | "amount" | "person" | "paymentMethod";
-type DraftErrors = Partial<Record<DraftField, string>>;
 type DraftContext = { spaceId: string; assignmentId: string; messageScope: string; demoProposal: boolean };
 
 const spaces: Space[] = [
@@ -1133,22 +1141,15 @@ export function Workbench() {
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft || !draftContext || saving) return;
-    const amountResult = parseClpInput(draft.amount);
-    const errors: DraftErrors = {};
-    if (!draft.kind) errors.kind = draft.kindIssue ?? "Elige el tipo de movimiento.";
-    if (!draft.description.trim()) errors.description = "Describe qué pasó.";
-    if (!amountResult.ok) errors.amount = draft.amountIssue ?? amountResult.error;
-    if ((draft.kind === "credit" || draft.kind === "payment") && !draft.person.trim()) {
-      errors.person = draft.kind === "credit" ? "Indica quién recibió el fiado." : "Indica quién hizo el abono.";
-    }
-    if (draft.kind && draft.kind !== "credit" && !draft.paymentMethod) errors.paymentMethod = "Elige el medio de pago.";
-    const firstError = (["kind", "description", "amount", "person", "paymentMethod"] as DraftField[]).find((field) => errors[field]);
+    const errors = reviewErrors(draft);
+    const firstError = firstReviewError(errors);
     if (firstError) {
       setDraftErrors(errors);
       setNotice("Revisa los campos indicados en la ficha.");
       window.requestAnimationFrame(() => document.getElementById(`proposal-${firstError}`)?.focus());
       return;
     }
+    const amountResult = parseClpInput(draft.amount);
     if (!draft.kind || !amountResult.ok) return;
     const proposalAgent = agents.find((candidate) => candidate.id === draftContext.assignmentId && candidate.spaceId === draftContext.spaceId);
     if (!proposalAgent || draftContext.spaceId !== spaceId || proposalAgent.id !== agent?.id) {
@@ -1204,9 +1205,14 @@ export function Workbench() {
         at: new Date().toISOString(),
         from: "agent" as const,
         authorName: proposalAgent.name,
-        body: demoGeneration
-          ? `${labels[draft.kind]} ficticia guardada localmente por ${formatClp(amountClp)} mediante ${paymentMethod}. Comprobante demo ${receipt.slice(-8)}; no se usó la red.`
-          : `${labels[draft.kind]} guardado localmente por ${formatClp(amountClp)}. Comprobante local ${receipt.slice(-8)}.`,
+        body: recordedReceipt({
+          kind: draft.kind,
+          amountClp,
+          person: activity.person,
+          paymentMethod,
+          receipt,
+          synthetic: Boolean(demoGeneration),
+        }),
       }],
     };
     const command: ConfirmedCommand = {
@@ -1241,7 +1247,7 @@ export function Workbench() {
       applyStoredState(committed);
       finishProposal(
         demoGeneration
-          ? `Venta ficticia guardada exactamente por ${formatClp(amountClp)} mediante ${paymentMethod}. Comprobante append-only listo; no se usó la red.`
+          ? `Venta ficticia guardada exactamente por ${formatClp(amountClp)} mediante ${paymentMethod ? paymentLabels[paymentMethod] : "queda fiado"}. Comprobante append-only listo; no se usó la red.`
           : !API_BASE
             ? "Guardado solo en este dispositivo · servidor de sincronización no configurado."
             : online
@@ -1575,9 +1581,9 @@ export function Workbench() {
           })}
           {spaceActivities.map((activity) => (
             <article id={`receipt-history-${activity.id}`} className={`sync-record ${activity.syncStatus} ${demoMode ? "demo-receipt" : ""}`} key={activity.id} tabIndex={-1} aria-label={`Comprobante e historial de ${labels[activity.kind]} por ${formatClp(activity.amountClp)}`} data-demo-receipt={demoMode ? activity.receipt : undefined}>
-              <strong>{labels[activity.kind]} · {formatClp(activity.amountClp)}</strong>
+              <strong>{formatClp(activity.amountClp)}</strong>
+              <span>{labels[activity.kind]}{activity.person ? ` · ${activity.person}` : ""} · {paymentLine(activity.kind, activity.paymentMethod)}</span>
               <span>{activity.description}</span>
-              <span>{activity.kind === "credit" ? "Sin medio de pago: queda fiado" : `Medio de pago: ${activity.paymentMethod ?? "no registrado"}`}</span>
               {demoMode ? <>
                 <span>Fecha ficticia: {new Intl.DateTimeFormat("es-CL", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(activity.createdAt))}</span>
                 <span><strong>Comprobante local demo {activity.receipt.slice(-8)}</strong> · {SYNTHETIC_DEMO_LABEL}</span>
@@ -1586,7 +1592,7 @@ export function Workbench() {
                 {activity.syncStatus === "confirmed" && <span>Confirmado por servidor · recibo remoto {activity.remoteReceiptId?.slice(-8)}. Esto no es un respaldo.</span>}
                 {activity.syncStatus === "queued" && <span>Guardado localmente · carga en cola para subir al servidor</span>}
                 {activity.syncStatus === "error" && <span>Error al subir: {activity.syncError ?? "no se pudo conectar"} <button type="button" onClick={() => void synchronize()}>Reintentar carga</button></span>}
-                {activity.syncStatus === "denied" && <span>Rechazado por el kernel · {activity.syncError} · recibo {activity.denialReceipt?.id.slice(-8)}. Ajusta el control y crea un registro nuevo.</span>}
+                {activity.syncStatus === "denied" && <span>{activity.denialReceipt ? describeDenial(activity.denialReceipt) : "No quedó guardado. Ajusta el permiso o el límite en Control de agentes y crea un registro nuevo."}</span>}
               </>}
             </article>
           ))}
@@ -1632,7 +1638,14 @@ export function Workbench() {
                 <span>{suggestState.phase === "review" ? "BORRADOR SUGERIDO" : "REVISIÓN FINAL"}</span>
                 <span className="risk">Requiere tu confirmación</span>
               </div>
-              <p className="proposal-summary">{summarizeDraft(draft)}</p>
+              <h2 ref={proposalTitleRef} id="proposal-title" tabIndex={-1}>Confirma el movimiento exacto</h2>
+              <div className="review-hero">
+                <label htmlFor="proposal-amount">Monto en pesos</label>
+                {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
+                <input id="proposal-amount" className="review-amount" inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" aria-invalid={Boolean(draftErrors.amount)} aria-describedby={amountFeedback ? "proposal-amount-feedback" : undefined} onChange={(event) => updateDraft({ amount: event.target.value, amountIssue: undefined }, "amount")} />
+                {amountFeedback && <span className={draftErrors.amount ? "field-error" : "field-hint"} id="proposal-amount-feedback">{amountFeedback}</span>}
+                <p className="proposal-summary">{summarizeDraft(draft)}</p>
+              </div>
               {suggestState.phase === "review" && suggestState.suggestion && (
                 <section className="suggestion-note" aria-labelledby="suggestion-note-title">
                   <p className="eyebrow" id="suggestion-note-title">
@@ -1649,7 +1662,6 @@ export function Workbench() {
                   <p className="suggestion-boundary">El modelo solo propone. Rust vuelve a comprobar permisos y límites cuando confirmas, igual que en cualquier otra ficha.</p>
                 </section>
               )}
-              <h2 ref={proposalTitleRef} id="proposal-title" tabIndex={-1}>Confirma el movimiento exacto</h2>
               <div className="proposal-grid">
                 <label htmlFor="proposal-kind">Tipo de movimiento</label>
                 <div className="field-control">
@@ -1669,11 +1681,6 @@ export function Workbench() {
                   <input id="proposal-description" value={draft.description} aria-invalid={Boolean(draftErrors.description)} aria-describedby={draftErrors.description ? "proposal-description-error" : undefined} onChange={(event) => updateDraft({ description: event.target.value }, "description")} />
                   {draftErrors.description && <span className="field-error" id="proposal-description-error">{draftErrors.description}</span>}
                 </div>
-                <label htmlFor="proposal-amount">Monto en pesos</label>
-                <div className="field-control">
-                  <input id="proposal-amount" inputMode="numeric" value={draft.amount} placeholder="4500, 4.500 o 4 500" aria-invalid={Boolean(draftErrors.amount)} aria-describedby={amountFeedback ? "proposal-amount-feedback" : undefined} onChange={(event) => updateDraft({ amount: event.target.value, amountIssue: undefined }, "amount")} />
-                  {amountFeedback && <span className={draftErrors.amount ? "field-error" : "field-hint"} id="proposal-amount-feedback">{amountFeedback}</span>}
-                </div>
                 {(draft.kind === "credit" || draft.kind === "payment") && <>
                   <label htmlFor="proposal-person">Persona</label>
                   <div className="field-control">
@@ -1687,12 +1694,11 @@ export function Workbench() {
                 </> : <>
                   <label htmlFor="proposal-paymentMethod">Medio de pago</label>
                   <div className="field-control">
-                    <select id="proposal-paymentMethod" value={draft.paymentMethod ?? ""} aria-invalid={Boolean(draftErrors.paymentMethod)} aria-describedby={draftErrors.paymentMethod ? "proposal-paymentMethod-error" : undefined} onChange={(event) => updateDraft({ paymentMethod: event.target.value ? event.target.value as PaymentMethod : null }, "paymentMethod")}><option value="">Elige el medio</option><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select>
+                    <select id="proposal-paymentMethod" value={draft.paymentMethod ?? ""} aria-invalid={Boolean(draftErrors.paymentMethod)} aria-describedby={draftErrors.paymentMethod ? "proposal-paymentMethod-error" : undefined} onChange={(event) => updateDraft({ paymentMethod: event.target.value ? event.target.value as PaymentMethod : null }, "paymentMethod")}><option value="">Elige el medio</option><option value="efectivo">{paymentLabels.efectivo}</option><option value="transferencia">{paymentLabels.transferencia}</option><option value="otro">{paymentLabels.otro}</option></select>
                     {draftErrors.paymentMethod && <span className="field-error" id="proposal-paymentMethod-error">{draftErrors.paymentMethod}</span>}
                   </div>
                 </>}
               </div>
-              {draft.kind && reviewAmount?.ok && <p className="review-total"><span>SE GUARDARÁ EXACTAMENTE</span><strong>{labels[draft.kind]} · {formatClp(reviewAmount.amount)}</strong></p>}
               <p className="proposal-note" id="proposal-boundary">{demoMode
                 ? `Esta revisión pertenece a ${SYNTHETIC_DEMO_LABEL}. Se guarda solo en el espacio ficticio local, no llama servicios externos y no acredita cumplimiento tributario.`
                 : "Este es un registro interno. Al guardar queda primero en este dispositivo. Si configuraste un servidor, luego se sube y el servidor confirma que lo guardó; esa confirmación no es un respaldo. No se emite ni se envía una boleta al SII."}</p>
