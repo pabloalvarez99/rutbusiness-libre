@@ -15,6 +15,7 @@ export const REPORT_TYPE_LABEL = "Tipo";
 export const REPORT_AGENT_LABEL = "Quién anotó";
 export const REPORT_AGENT_ALL = "Todos en este espacio";
 export const REPORT_EMPTY = "No hay movimientos aceptados en este período.";
+export const REPORT_EMPTY_SHOP = "Aún no hay movimientos anotados en este espacio.";
 export const REPORT_EMPTY_PENDING = "Los pendientes quedan fuera de los totales.";
 export const REPORT_EXPORT = "Descargar este informe";
 export const REPORT_EXPORT_BUSY = "Preparando la descarga…";
@@ -40,6 +41,12 @@ export function reportClock(timeZone: string): string {
 
 export function reportEmptyAnnouncement(pendingCount: number): string {
   return pendingCount > 0 ? `${REPORT_EMPTY} ${REPORT_EMPTY_PENDING}` : REPORT_EMPTY;
+}
+
+/** A shop that never recorded anything is not the same as an empty filter. */
+export function reportEmptyCopy(input: { shopEmpty: boolean; pendingCount: number }): string {
+  if (input.shopEmpty) return REPORT_EMPTY_SHOP;
+  return reportEmptyAnnouncement(input.pendingCount);
 }
 
 export function reportTotalLines(

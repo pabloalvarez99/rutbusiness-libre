@@ -15,6 +15,8 @@ import {
   STUDIO_ADJUST_ENTRY,
   STUDIO_ADJUST_INTRO,
   STUDIO_CAPABILITY_LEGEND,
+  NO_AGENT_NOTICE,
+  STUDIO_EMPTY,
   STUDIO_HIRE_ENTRY,
   STUDIO_HIRE_INTRO,
   STUDIO_HIRE_TITLE,
@@ -61,6 +63,15 @@ test("the four capabilities read as ventas, fiados, abonos and gastos", () => {
     assert.doesNotMatch(`${item.title} ${item.detail}`, TECHNICAL);
     assert.equal(item.detail.trim(), item.detail);
   }
+});
+
+test("an empty studio of one is one sentence and a hire action, not a missing list", () => {
+  assert.equal(STUDIO_EMPTY.trim().split(/[.!?]+/u).map((part) => part.trim()).filter(Boolean).length, 1);
+  assert.match(STUDIO_EMPTY, /ayudante/u);
+  assert.doesNotMatch(STUDIO_EMPTY, /vac[ií]o|error|crash|asignaci[oó]n/iu);
+  assert.equal(STUDIO_HIRE_ENTRY, "Contratar un ayudante");
+  assert.equal(NO_AGENT_NOTICE, "Primero contrata un ayudante para anotar.");
+  assert.doesNotMatch(`${STUDIO_EMPTY} ${NO_AGENT_NOTICE}`, TECHNICAL);
 });
 
 test("an empty hire screen is one sentence on why you would add an assistant", () => {

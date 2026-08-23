@@ -142,6 +142,11 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.quick-actions button \{ min-height: 44px/);
   assert.match(css, /\.suggest-button \{ min-width: 44px; min-height: 48px/);
   assert.match(css, /\.empty-examples button \{[^}]*min-height: 44px/s);
+  assert.match(css, /\.empty-state \.empty-action \{/);
+  assert.match(css, /\.side-section > p\.studio-empty \{/);
+  assert.match(css, /\.report-empty-action \{/);
+  assert.match(workbench, /className="primary-button empty-action"/);
+  assert.match(workbench, /className="studio-empty"/);
   assert.match(css, /\.message-actions button \{[^}]*min-height: 44px/s);
   assert.match(css, /\.send-button, \.icon-button \{ width: 48px; height: 48px/);
   assert.match(css, /grid-template-areas: "thread" "nav" "compose"/);

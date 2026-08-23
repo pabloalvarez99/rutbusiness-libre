@@ -16,6 +16,7 @@ import {
   REPORT_CREDIT_FORMULA,
   REPORT_EMPTY,
   REPORT_EMPTY_PENDING,
+  REPORT_EMPTY_SHOP,
   REPORT_EXPORT,
   REPORT_EXPORT_BUSY,
   REPORT_EXPORT_NOTE,
@@ -30,6 +31,7 @@ import {
   reportBreakdownLines,
   reportClock,
   reportEmptyAnnouncement,
+  reportEmptyCopy,
   reportEventCount,
   reportOccurredStamp,
   reportPaymentLabel,
@@ -118,6 +120,11 @@ test("the empty report is one sentence and never a table of zeros", () => {
   assert.doesNotMatch(REPORT_EMPTY, TECHNICAL);
   assert.equal(reportEmptyAnnouncement(0), REPORT_EMPTY);
   assert.equal(reportEmptyAnnouncement(2), `${REPORT_EMPTY} ${REPORT_EMPTY_PENDING}`);
+  assert.equal(sentences(REPORT_EMPTY_SHOP).length, 1);
+  assert.equal(reportEmptyCopy({ shopEmpty: true, pendingCount: 0 }), REPORT_EMPTY_SHOP);
+  assert.equal(reportEmptyCopy({ shopEmpty: false, pendingCount: 0 }), REPORT_EMPTY);
+  assert.notEqual(REPORT_EMPTY_SHOP, REPORT_EMPTY);
+  assert.doesNotMatch(REPORT_EMPTY_SHOP, /\$0|per[ií]odo/u);
   assert.equal(reportRangeCopy(null), null);
 });
 
@@ -196,7 +203,7 @@ test("filter, clock and export copy read as a report a person would download", (
 
 test("the workbench paints the shop-facing report, not a UUID dump", async () => {
   const workbench = await readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8");
-  assert.match(workbench, /REPORT_EMPTY/);
+  assert.match(workbench, /reportEmptyCopy\(/);
   assert.match(workbench, /REPORT_EXPORT/);
   assert.match(workbench, /reportClock\(/);
   assert.match(workbench, /reportTotalLines\(/);

@@ -22,8 +22,10 @@ import {
   BACKUP_NAV_LABEL,
   BACKUP_PREVIEW_TITLE,
   BACKUP_PRIVATE,
+  BACKUP_EMPTY_TARGET,
   BACKUP_RESTORE_HINT,
   BACKUP_RESTORE_TITLE,
+  backupRestoreHint,
   BACKUP_SUCCESS,
   BACKUP_TITLE,
   backupCanRestore,
@@ -43,7 +45,7 @@ const TECHNICAL =
   /SHA-256|digest l[oó]gico|checksum|transacci[oó]n|IndexedDB|NEXT_PUBLIC|\bkernel\b|HTTP\s*\d{3}|UUID|disaster recovery|archivo legal|rutbusiness\.pwa-local-backup\.v[0-9]|sections\.|protocol_version/iu;
 const SHOP_COPY = [
   BACKUP_NAV_LABEL, BACKUP_NAV_HINT, BACKUP_NAV_HINT_DEMO, BACKUP_TITLE, BACKUP_INTRO, BACKUP_INTRO_DEMO,
-  BACKUP_PRIVATE, BACKUP_EXPORT_TITLE, BACKUP_EXPORT_HINT, BACKUP_RESTORE_TITLE, BACKUP_RESTORE_HINT,
+  BACKUP_PRIVATE, BACKUP_EXPORT_TITLE, BACKUP_EXPORT_HINT, BACKUP_RESTORE_TITLE, BACKUP_RESTORE_HINT, BACKUP_EMPTY_TARGET,
   BACKUP_FILE_LABEL, BACKUP_PREVIEW_TITLE, BACKUP_BLOCKED, BACKUP_CONFIRM, BACKUP_SUCCESS, BACKUP_BACK,
 ].join("\n");
 
@@ -74,6 +76,11 @@ test("export copy names a local file of this space, not a cloud backup", () => {
 test("restore copy previews before write and never offers a silent overwrite", () => {
   assert.match(BACKUP_RESTORE_HINT, /primero verás qué hay/iu);
   assert.match(BACKUP_RESTORE_HINT, /no se pisan/u);
+  assert.equal(backupRestoreHint(true), BACKUP_EMPTY_TARGET);
+  assert.equal(backupRestoreHint(false), BACKUP_RESTORE_HINT);
+  assert.match(BACKUP_EMPTY_TARGET, /elige el archivo/u);
+  assert.match(BACKUP_EMPTY_TARGET, /perfil vac[ií]o/u);
+  assert.doesNotMatch(BACKUP_EMPTY_TARGET, TECHNICAL);
   assert.match(BACKUP_BLOCKED, /ya tiene datos/u);
   assert.match(BACKUP_BLOCKED, /perfil vacío/u);
   assert.match(BACKUP_CONFIRM, /perfil está vacío/u);
@@ -147,6 +154,7 @@ test("the workbench paints the shop-facing backup dialog, not kernel jargon", as
   assert.match(workbench, /backupPreviewLines\(/);
   assert.match(workbench, /describeBackupFailure\(/);
   assert.match(workbench, /backupCanRestore\(/);
+  assert.match(workbench, /backupRestoreHint\(/);
   assert.match(workbench, /className="backup-dialog" role="dialog" aria-modal="true"/);
   assert.doesNotMatch(workbench, /digest lógico/);
   assert.doesNotMatch(workbench, /SHA-256/);

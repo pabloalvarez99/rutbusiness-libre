@@ -46,6 +46,27 @@ export function isEmptyConversation(messages: ConversationMessage[], activityCou
   return activityCount === 0 && !messages.some((message) => message.from === "person");
 }
 
+/**
+ * A brand-new shop: no hired assistant and no movements. Seeded greetings
+ * and the optional fictitious demo are not this state.
+ */
+export function isEmptyShop(agentCount: number, activityCount: number): boolean {
+  return agentCount === 0 && activityCount === 0;
+}
+
+export const EMPTY_SHOP_TITLE = "Este espacio está listo";
+export const EMPTY_SHOP_BODY = "Contrata un ayudante para empezar a anotar ventas y gastos.";
+export const SEEDED_EMPTY_TITLE = "¿Qué quieres hacer?";
+export const SEEDED_EMPTY_LEAD = "Por ejemplo, toca una frase y ajústala:";
+
+export function conversationEmptyCopy(input: { hasAgent: boolean; spaceName: string }): { title: string; body: string } {
+  if (!input.hasAgent) return { title: EMPTY_SHOP_TITLE, body: EMPTY_SHOP_BODY };
+  return {
+    title: SEEDED_EMPTY_TITLE,
+    body: `Aquí anotas las ventas y los gastos de ${input.spaceName}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.`,
+  };
+}
+
 /** What the person can say first, so the opening screen is a prompt and not a blank well. */
 export const CONVERSATION_STARTERS = [
   "Vendí pan por 4.500 en efectivo",

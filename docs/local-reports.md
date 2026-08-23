@@ -38,7 +38,7 @@ Los filtros son:
 - tipo `sale`, `credit`, `payment` o `expense`;
 - asignación autorizada.
 
-La fecha se obtiene formateando el instante UTC de ocurrencia en esa zona IANA; no se construyen límites aproximados de 24 horas. Si el ledger visible está incompleto o un binding falla, toda la derivación falla y oculta totales/export. Un resultado legítimamente vacío dice en una sola frase que no hay movimientos aceptados; no presenta una tabla ni ceros como prueba de disponibilidad. La copia y el layout que una persona lee están en `app/local-report-view.ts`; las fórmulas, el digest y el CSV no salen de `app/local-report.ts`.
+La fecha se obtiene formateando el instante UTC de ocurrencia en esa zona IANA; no se construyen límites aproximados de 24 horas. Si el ledger visible está incompleto o un binding falla, toda la derivación falla y oculta totales/export. Un espacio que nunca anotó dice en una sola frase que aún no hay movimientos; un período o filtro sin filas aceptadas dice que no hay movimientos aceptados en ese período. Ninguno presenta una tabla ni ceros como prueba de disponibilidad. La copia y el layout que una persona lee están en `app/local-report-view.ts`; las fórmulas, el digest y el CSV no salen de `app/local-report.ts`.
 
 Cada resultado muestra el rango de secuencia filtrado, un SHA-256 del ledger aceptado visible y otro del informe (fuente + filtros + filas + fórmulas). Cambiar orden de entrada con la misma secuencia no cambia el resultado; cambiar un hecho fuente o filtro sí cambia el digest.
 

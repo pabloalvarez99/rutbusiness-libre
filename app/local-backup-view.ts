@@ -26,6 +26,13 @@ export const BACKUP_EXPORT_BUSY = "Preparando el archivo…";
 export const BACKUP_RESTORE_TITLE = "Traer una copia a un perfil vacío";
 export const BACKUP_RESTORE_HINT =
   "Primero verás qué hay en el archivo. Si este perfil ya tiene datos, no se pisan.";
+export const BACKUP_EMPTY_TARGET =
+  "Si tienes una copia, elige el archivo; solo se trae a un perfil vacío.";
+
+export function backupRestoreHint(spaceEmpty: boolean): string {
+  return spaceEmpty ? BACKUP_EMPTY_TARGET : BACKUP_RESTORE_HINT;
+}
+
 export const BACKUP_FILE_LABEL = "Elegir el archivo de este espacio";
 export const BACKUP_PREVIEW_TITLE = "Esto es lo que hay en el archivo";
 export const BACKUP_CHECKSUM_OK = "El archivo está completo y no fue alterado";

@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CONVERSATION_STARTERS,
+  conversationEmptyCopy,
+  EMPTY_SHOP_BODY,
+  EMPTY_SHOP_TITLE,
   formatMessageStamp,
   isEmptyConversation,
+  isEmptyShop,
   messageAuthor,
   PERSON_AUTHOR,
+  SEEDED_EMPTY_TITLE,
   summarizeDraft,
   THINKING_BODY,
   threadEntries,
@@ -49,6 +54,14 @@ test("a greeting nobody answered is still an empty conversation", () => {
   assert.equal(isEmptyConversation([greeting], 0), true);
   assert.equal(isEmptyConversation([greeting, said()], 0), false, "one answer ends the empty screen");
   assert.equal(isEmptyConversation([greeting], 1), false, "a stored movement ends it too");
+  assert.equal(isEmptyShop(0, 0), true);
+  assert.equal(isEmptyShop(1, 0), false, "the seeded feria is not a brand-new shop");
+  const empty = conversationEmptyCopy({ hasAgent: false, spaceName: "Kiosco de la esquina" });
+  const seeded = conversationEmptyCopy({ hasAgent: true, spaceName: "Feria del sábado" });
+  assert.equal(empty.title, EMPTY_SHOP_TITLE);
+  assert.equal(empty.body, EMPTY_SHOP_BODY);
+  assert.equal(seeded.title, SEEDED_EMPTY_TITLE);
+  assert.match(seeded.body, /Feria del sábado/u);
   assert.equal(CONVERSATION_STARTERS.length > 0, true);
   for (const starter of CONVERSATION_STARTERS) {
     assert.equal(starter.trim(), starter);

@@ -15,6 +15,8 @@ export const DEFAULT_MAX_COMMANDS = "20";
 export const STUDIO_HIRE_INTRO =
   "Un ayudante anota movimientos en este espacio, solo lo que tú le permitas y hasta el tope que le pongas.";
 export const STUDIO_ADJUST_INTRO = "Decide qué puede anotar y hasta cuánto. Lo ya guardado no se borra.";
+export const STUDIO_EMPTY = "Todavía no hay un ayudante en este espacio.";
+export const NO_AGENT_NOTICE = "Primero contrata un ayudante para anotar.";
 
 export const STUDIO_NAME_LABEL = "Cómo se llama";
 export const STUDIO_NAME_HINT = "Un nombre que reconozcas en el mostrador.";

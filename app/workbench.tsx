@@ -52,8 +52,8 @@ import {
   BACKUP_PRIVATE_DEMO_LEAD,
   BACKUP_PRIVATE_LEAD,
   BACKUP_RESTORE_BUSY,
-  BACKUP_RESTORE_HINT,
   BACKUP_RESTORE_NOTICE,
+  backupRestoreHint,
   BACKUP_RESTORE_TITLE,
   BACKUP_SUCCESS,
   backupCanRestore,
@@ -102,6 +102,8 @@ import {
   STUDIO_CANCEL_ACTION,
   STUDIO_CAPABILITY_LEGEND,
   STUDIO_CLOSE_LABEL,
+  NO_AGENT_NOTICE,
+  STUDIO_EMPTY,
   STUDIO_HIRE_ENTRY,
   STUDIO_MAX_CLP_HINT,
   STUDIO_MAX_CLP_LABEL,
@@ -118,7 +120,9 @@ import {
 import type { StudioDraft } from "./agent-studio";
 import {
   CONVERSATION_STARTERS,
+  conversationEmptyCopy,
   isEmptyConversation,
+  SEEDED_EMPTY_LEAD,
   summarizeDraft,
   threadEntries,
 } from "./conversation";
@@ -138,7 +142,6 @@ import {
   SPACE_CREATE_CANCEL,
   SPACE_CREATE_ENTRY,
   SPACE_CREATE_INTRO,
-  SPACE_EMPTY_HINT,
   SPACE_HERE_LABEL,
   SPACE_KIND_COPY,
   SPACE_KIND_LEGEND,
@@ -169,7 +172,6 @@ import {
   REPORT_CLOSE_LABEL,
   REPORT_DATE_END_LABEL,
   REPORT_DATE_START_LABEL,
-  REPORT_EMPTY,
   REPORT_EXPORT,
   REPORT_EXPORT_BUSY,
   REPORT_EXPORT_NOTE,
@@ -182,7 +184,7 @@ import {
   REPORT_TYPE_LABEL,
   reportBreakdownLines,
   reportClock,
-  reportEmptyAnnouncement,
+  reportEmptyCopy,
   reportEventCount,
   reportKindLabel,
   reportMovementLabel,
@@ -712,6 +714,8 @@ export function Workbench() {
   const conversation = threadEntries(spaceMessages, suggestState, agent?.name);
   const conversationLength = conversation.length;
   const emptyConversation = isEmptyConversation(spaceMessages, activityHistory.total);
+  const shopLedgerEmpty = !activities.some((activity) => activity.spaceId === space.id);
+  const emptyCopy = conversationEmptyCopy({ hasAgent: availableAgents.length > 0, spaceName: space.name });
   const reportLedgerPage = useMemo(
     () => forwardLedgerPage(localReport?.rows ?? [], reportPage),
     [localReport, reportPage],
@@ -805,7 +809,10 @@ export function Workbench() {
         setReportPhase("ready");
         setReportAnnouncement(derived.rows.length > 0
           ? `Informe actualizado. Ingresos ${formatCanonicalClp(derived.totals.incomeClp)}, salidas ${formatCanonicalClp(derived.totals.outflowClp)} y movimiento neto ${formatCanonicalClp(derived.totals.netClp)} en ${reportEventCount(String(derived.rows.length))} aceptados.`
-          : reportEmptyAnnouncement(derived.pendingRows.length));
+          : reportEmptyCopy({
+            shopEmpty: !activities.some((activity) => activity.spaceId === spaceId),
+            pendingCount: derived.pendingRows.length,
+          }));
       } catch (error) {
         if (!active || (error instanceof DOMException && error.name === "AbortError")) return;
         setReportPhase("error");
@@ -1242,7 +1249,7 @@ export function Workbench() {
       return false;
     }
     if (!agent) {
-      setNotice("Este espacio no tiene una asignación disponible.");
+      setNotice(NO_AGENT_NOTICE);
       return false;
     }
     proposalReturnFocus.current = returnFocus;
@@ -1308,7 +1315,7 @@ export function Workbench() {
       return;
     }
     if (!agent) {
-      setNotice("Este espacio no tiene una asignación disponible.");
+      setNotice(NO_AGENT_NOTICE);
       return;
     }
     const scope = { spaceId, assignmentId: agent.id, messageScope };
@@ -1696,6 +1703,7 @@ export function Workbench() {
         </div>
         <div className="side-section">
           <p>AGENTES EN ESTE ESPACIO</p>
+          {availableAgents.length === 0 && <p className="studio-empty">{STUDIO_EMPTY}</p>}
           {availableAgents.map((item) => {
             const current = item.id === agent?.id;
             return (
@@ -1740,7 +1748,7 @@ export function Workbench() {
           </button>
           {demoMode
             ? <button className="profile demo-mobile-exit" type="button" onClick={exitSyntheticDemo} aria-label="Salir de la demostración">×</button>
-            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={`${STUDIO_ADJUST_ENTRY}: ${agent?.name ?? "este ayudante"}`}>
+            : <button className="profile" type="button" onClick={() => openStudio(agent ?? null)} aria-label={agent ? `${STUDIO_ADJUST_ENTRY}: ${agent.name}` : STUDIO_HIRE_ENTRY}>
                 {/* Drawn inline: an emoji cog renders in the system colour font and reads as a placeholder. */}
                 <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                   <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3" />
@@ -1877,12 +1885,10 @@ export function Workbench() {
           {emptyConversation && (
             <section className="empty-state">
               <span className="agent-orbit" aria-hidden="true">R</span>
-              <h2>¿Qué quieres hacer?</h2>
-              {availableAgents.length === 0
-                ? <p>{SPACE_EMPTY_HINT}</p>
-                : <p>Aquí anotas las ventas y los gastos de {space.name}. Escribe como hablas. Antes de guardar algo, siempre te mostraré lo que entendí.</p>}
+              <h2>{emptyCopy.title}</h2>
+              <p>{emptyCopy.body}</p>
               {availableAgents.length > 0 && <>
-              <p className="empty-lead">Por ejemplo, toca una frase y ajústala:</p>
+              <p className="empty-lead">{SEEDED_EMPTY_LEAD}</p>
               <ul className="empty-examples" aria-label="Frases para empezar">
                 {CONVERSATION_STARTERS.map((starter) => (
                   <li key={starter}>
@@ -1896,7 +1902,7 @@ export function Workbench() {
               </ul>
               </>}
               {availableAgents.length === 0 && !demoMode && (
-                <button className="secondary-button" type="button" onClick={() => openStudio(null)}>{STUDIO_HIRE_ENTRY}</button>
+                <button className="primary-button empty-action" type="button" onClick={() => openStudio(null)}>{STUDIO_HIRE_ENTRY}</button>
               )}
               <button ref={demoEntryRef} className="secondary-button demo-entry" type="button" disabled={demoBusy} onClick={() => void enterSyntheticDemo()}>{demoBusy ? "Preparando datos ficticios…" : syntheticDemo ? "Continuar con datos ficticios" : "Explorar con datos ficticios"}</button>
               <small>No crea cuentas, no usa datos reales y no envía información.</small>
@@ -1985,7 +1991,7 @@ export function Workbench() {
             {(["sale", "credit", "payment", "expense"] as IntentKind[]).map((kind) => {
               const allowed = agent?.capabilities.includes(requiredCapability[kind]) ?? false;
               const unavailable = !allowed || Boolean(draft);
-              const reason = !allowed ? demoMode ? "está fuera de esta demostración acotada" : "requiere permitirlo en este ayudante" : "termina primero la ficha abierta";
+              const reason = !agent ? "primero contrata un ayudante" : !allowed ? demoMode ? "está fuera de esta demostración acotada" : "requiere permitirlo en este ayudante" : "termina primero la ficha abierta";
               return <button key={kind} type="button" disabled={unavailable} aria-label={unavailable ? `${labels[kind]} no disponible: ${reason}` : `Crear ficha de ${labels[kind].toLocaleLowerCase("es-CL")}`} onClick={(event) => propose(emptyDraft(kind), event.currentTarget)}>＋ {labels[kind]}</button>;
             })}
           </div>
@@ -1996,10 +2002,10 @@ export function Workbench() {
               id="message"
               rows={1}
               value={composer}
-              disabled={Boolean(draft) || suggestState.phase === "loading"}
+              disabled={Boolean(draft) || suggestState.phase === "loading" || !agent}
               aria-describedby={draft ? "proposal-in-progress" : undefined}
               onChange={(event) => setComposer(event.target.value)}
-              placeholder={draft ? "Termina la ficha abierta" : suggestState.phase === "loading" ? "El modelo local está leyendo…" : "Cuéntame qué pasó…"}
+              placeholder={!agent ? NO_AGENT_NOTICE : draft ? "Termina la ficha abierta" : suggestState.phase === "loading" ? "El modelo local está leyendo…" : "Cuéntame qué pasó…"}
             />
             <button
               className="suggest-button"
@@ -2015,7 +2021,7 @@ export function Workbench() {
                     : "Sugerir una ficha con el modelo local de este equipo"}
               onClick={(event) => void askSuggestion(event.currentTarget)}
             >{suggestState.phase === "loading" ? "Leyendo…" : "Sugerir"}</button>
-            <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading"} aria-label="Enviar y revisar">↑</button>
+            <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading" || !agent} aria-label="Enviar y revisar">↑</button>
           </form>
           {draft && <p className="sr-only" id="proposal-in-progress">Hay una ficha abierta. Guárdala o cancélala antes de escribir otro movimiento.</p>}
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{notice}</p>
@@ -2128,7 +2134,10 @@ export function Workbench() {
             {reportPhase === "error" && reportError && <p className="report-error" role="alert">{reportError}</p>}
 
             {reportPhase === "ready" && localReport && <>
-              {localReport.rows.length === 0 && <p className="report-empty">{REPORT_EMPTY}</p>}
+              {localReport.rows.length === 0 && <>
+                <p className="report-empty">{reportEmptyCopy({ shopEmpty: shopLedgerEmpty, pendingCount: 0 })}</p>
+                {shopLedgerEmpty && <button className="secondary-button report-empty-action" type="button" disabled={reportExporting} onClick={closeReport}>{REPORT_BACK}</button>}
+              </>}
 
               {localReport.rows.length > 0 && <>
                 <section className="report-totals" aria-labelledby="report-totals-title">
@@ -2262,7 +2271,7 @@ export function Workbench() {
             </section>
 
             {!demoMode && <section className="backup-step restore-step" aria-labelledby="backup-restore-title">
-              <div><h3 id="backup-restore-title">{BACKUP_RESTORE_TITLE}</h3><p>{BACKUP_RESTORE_HINT}</p></div>
+              <div><h3 id="backup-restore-title">{BACKUP_RESTORE_TITLE}</h3><p>{backupRestoreHint(shopLedgerEmpty)}</p></div>
               <label className="backup-file" htmlFor="backup-file">{BACKUP_FILE_LABEL}
                 <input ref={backupFileRef} id="backup-file" type="file" accept="application/json,.json" disabled={backupBusy || backupSucceeded} onChange={(event) => void selectBackupFile(event)} />
               </label>

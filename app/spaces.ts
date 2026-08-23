@@ -32,7 +32,6 @@ export const SPACE_NAME_HINT = "El nombre que ves al entrar, como la feria o el 
 export const SPACE_KIND_LEGEND = "Qué es";
 export const SPACE_CREATE_ACTION = "Entrar a este espacio";
 export const SPACE_CREATE_CANCEL = "Volver sin abrirlo";
-export const SPACE_EMPTY_HINT = "Este espacio está vacío. Contrata un ayudante para empezar a anotar.";
 
 const NAME_MAX = 80;
 

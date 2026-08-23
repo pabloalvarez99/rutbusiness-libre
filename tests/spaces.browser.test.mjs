@@ -103,6 +103,10 @@ test("switching spaces walks into another shop without mixing conversation, agen
 
   assert.match(await client.evaluate("document.querySelector('.message-body').textContent"), /Hola, María.*feria/u);
   assert.equal(await client.evaluate("document.querySelector('.mobile-space strong').textContent"), "Feria del sábado");
+  assert.equal(await client.evaluate("document.querySelector('.empty-state h2')?.textContent"), "¿Qué quieres hacer?");
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.empty-action'))"), false, "seeded feria is not the empty-shop hire screen");
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.studio-empty'))"), false);
+  assert.equal(await client.evaluate("Boolean(document.querySelector('.demo-bar'))"), false);
 
   await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
   await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
@@ -193,16 +197,72 @@ test("switching spaces walks into another shop without mixing conversation, agen
   const kiosco = await client.evaluate(`({
     space: document.querySelector('.mobile-space strong').textContent,
     kind: document.querySelector('.mobile-space small').textContent,
+    title: document.querySelector('.empty-state h2')?.textContent ?? '',
     talk: [...document.querySelectorAll('.message-body')].map((item) => item.textContent),
     empty: document.querySelector('.empty-state')?.textContent ?? '',
+    hire: document.querySelector('.empty-action')?.textContent ?? '',
+    demo: document.querySelector('.demo-entry')?.textContent ?? '',
+    demoBar: Boolean(document.querySelector('.demo-bar')),
+    composer: document.querySelector('#message')?.getAttribute('placeholder') ?? '',
+    composerDisabled: document.querySelector('#message')?.disabled ?? null,
     agents: [...document.querySelectorAll('.side-section')[1]?.querySelectorAll('.side-item') ?? []].map((item) => item.textContent.replace(/\\s+/g, ' ').trim()),
+    studioEmpty: document.querySelector('.studio-empty')?.textContent ?? '',
     notice: document.querySelector('.status-copy').textContent,
   })`);
   assert.equal(kiosco.space, "Kiosco de la esquina");
   assert.equal(kiosco.kind, "Negocio");
   assert.deepEqual(kiosco.talk, []);
-  assert.match(kiosco.empty, /Este espacio está vacío/u);
+  assert.equal(kiosco.title, "Este espacio está listo");
+  assert.match(kiosco.empty, /Contrata un ayudante para empezar a anotar ventas y gastos/u);
+  assert.doesNotMatch(kiosco.empty, /¿Qué quieres hacer\?|Este espacio está vacío|Hola, María/u);
+  assert.equal(kiosco.hire, "Contratar un ayudante");
+  assert.match(kiosco.demo, /Explorar con datos ficticios/u);
+  assert.equal(kiosco.demoBar, false, "the fictitious demo stays opt-in");
+  assert.match(kiosco.composer, /contrata un ayudante/iu);
+  assert.equal(kiosco.composerDisabled, true);
   assert.equal(kiosco.talk.some((line) => /María|feria|taller/iu.test(line)), false);
   assert.equal(kiosco.agents.some((name) => /Mi ayudante|Cobranzas|Ayudante del taller/u.test(name)), false);
+  assert.match(kiosco.studioEmpty, /Todavía no hay un ayudante/u);
   assert.match(kiosco.notice, /Entraste a “Kiosco de la esquina”/u);
+
+  await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
+  await client.evaluate("document.querySelector('.report-path').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.report-dialog')?.getAttribute('aria-busy') === 'false'");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.report-empty'))");
+  const emptyReport = await client.evaluate(`({
+    sentence: document.querySelector('.report-empty')?.textContent ?? '',
+    action: document.querySelector('.report-empty-action')?.textContent ?? '',
+    totals: Boolean(document.querySelector('.report-totals')),
+  })`);
+  assert.equal(emptyReport.sentence, "Aún no hay movimientos anotados en este espacio.");
+  assert.equal(emptyReport.action, "Volver a registrar movimientos");
+  assert.equal(emptyReport.totals, false);
+  await client.evaluate("document.querySelector('.report-empty-action').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.report-dialog') === null");
+
+  await client.evaluate("document.querySelector('.mobile-nav-trigger').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.sidebar').classList.contains('open')");
+  await client.evaluate("document.querySelector('.backup-path').click(); true");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.backup-dialog'))");
+  const emptyBackup = await client.evaluate(`({
+    restore: document.querySelector('#backup-restore-title')?.nextElementSibling?.textContent ?? '',
+    file: Boolean(document.querySelector('#backup-file')),
+    exportBtn: document.querySelector('.backup-export .primary-button')?.textContent ?? '',
+  })`);
+  assert.match(emptyBackup.restore, /elige el archivo/u);
+  assert.match(emptyBackup.restore, /perfil vac[ií]o/u);
+  assert.equal(emptyBackup.file, true);
+  assert.match(emptyBackup.exportBtn, /Descargar copia/u);
+  await client.evaluate("document.querySelector('[aria-label=\"Cerrar Respaldo local\"]').click(); true");
+  await waitForBrowserValue(client, "document.querySelector('.backup-dialog') === null");
+
+  await client.evaluate("document.querySelector('.empty-action').click(); true");
+  await waitForBrowserValue(client, "Boolean(document.querySelector('.agent-studio'))");
+  const emptyStudio = await client.evaluate(`({
+    title: document.querySelector('#studio-title')?.textContent ?? '',
+    intro: document.querySelector('#studio-intro')?.textContent ?? '',
+  })`);
+  assert.equal(emptyStudio.title, "Contratar un ayudante");
+  assert.match(emptyStudio.intro, /Un ayudante anota movimientos/u);
 });
