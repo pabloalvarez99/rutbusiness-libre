@@ -4,6 +4,7 @@ import {
   AGENT_SUGGEST_PATH,
   AGENT_SUGGEST_VERSION,
   initialSuggestionState,
+  LOCAL_MODEL_OFFLINE_MESSAGE,
   requestAgentSuggestion,
   suggestionReducer,
   suggestFailureMessage,
@@ -300,4 +301,16 @@ test("a broken local model reads as Spanish, never as a status code or a socket 
   });
   assert.doesNotMatch((absent as { error: string }).error, /API|endpoint|servidor/u);
   assert.match((absent as { error: string }).error, /modelo instalado en tu equipo/u);
+
+  const offline = await requestAgentSuggestion({
+    baseUrl: "http://127.0.0.1:8080",
+    spaceId: SPACE,
+    assignmentId: AGENT,
+    userMessage: "vendi pan",
+    online: false,
+    fetchImpl: async () => { throw new Error("Failed to fetch"); },
+  });
+  assert.equal((offline as { error: string }).error, LOCAL_MODEL_OFFLINE_MESSAGE);
+  assert.doesNotMatch(LOCAL_MODEL_OFFLINE_MESSAGE, internals);
+  assert.match(LOCAL_MODEL_OFFLINE_MESSAGE, /a mano/u);
 });

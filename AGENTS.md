@@ -2,7 +2,7 @@
 
 This file is the project's committed home for project-intrinsic agent knowledge: build, test, release, architecture, and sharp-edge notes that should travel with the code.
 
-- The executable offline-sync and browser-local upgrade contracts and durability limits are in `docs/architecture.md`; upgrade recovery/rollback and backup compatibility are in `docs/backup-restore.md`. Keep UI and roadmap claims within those limits.
+- The executable offline-sync and browser-local upgrade contracts and durability limits are in `docs/architecture.md`; upgrade recovery/rollback and backup compatibility are in `docs/backup-restore.md`. Keep UI and roadmap claims within those limits. `app/pwa-install.ts` owns the shop-facing install control (`beforeinstallprompt` only, Chromium infobar suppressed, dismissible, hidden when standalone or an upgrade notice is showing). Offline Spanish for Google sign-in, model suggest, and sync stays in those owners; upgrade safety stays in `app/pwa-upgrade.ts` and `public/sw.js`.
 - `contracts/` is the sole v2 wire owner; keep Rust/TypeScript validation and `contracts/fixtures/canonicalization.v2.json` in lockstep. `/api/v2` is not active.
 - Run the complete cross-runtime gate in `README.md#verificar`; `npm test` includes real IndexedDB outbox/reload tests and Rust includes the frozen v1 HTTP fixture.
 - PostgreSQL is an opt-in v2 storage foundation, not an API backend. Its roles, migration/rollback contract, and mandatory containerized RLS gate are in `docs/postgresql.md`; `cargo test --workspace` alone proves only SQLite conformance.

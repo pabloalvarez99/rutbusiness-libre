@@ -152,9 +152,21 @@ import {
 import { registerPwaUpgrade } from "./pwa-upgrade";
 import type { PwaUpgradeController, PwaUpgradeState } from "./pwa-upgrade";
 import {
+  INSTALL_ACTION,
+  INSTALL_BODY,
+  INSTALL_DISMISS,
+  INSTALL_TITLE,
+  shouldShowInstallPrompt,
+  subscribePwaInstall,
+} from "./pwa-install";
+import type { PwaInstallController, PwaInstallSnapshot } from "./pwa-install";
+import {
+  describeSyncHttpFailure,
+  describeSyncNetworkError,
   describeSyncOutcome,
   fetchJsonWithTimeout,
   RECONCILE_VERSION,
+  SYNC_OFFLINE_NOTICE,
   validateAck,
   validateControlAck,
   validateDenialReceipt,
@@ -312,8 +324,14 @@ export function Workbench() {
   const [activityPage, setActivityPage] = useState(0);
   const [receiptFocusActivityId, setReceiptFocusActivityId] = useState<string | null>(null);
   const [upgradeState, setUpgradeState] = useState<PwaUpgradeState>({ phase: "idle", message: "", action: null });
+  const [installSnapshot, setInstallSnapshot] = useState<PwaInstallSnapshot>({
+    canInstall: false,
+    dismissed: false,
+    standalone: false,
+  });
   const [migrationReady, setMigrationReady] = useState(false);
   const upgradeControllerRef = useRef<PwaUpgradeController | null>(null);
+  const installControllerRef = useRef<PwaInstallController | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuCloseRef = useRef<HTMLButtonElement>(null);
   const studioCloseRef = useRef<HTMLButtonElement>(null);
@@ -389,8 +407,7 @@ export function Workbench() {
         }
         if (control) {
           if (!response.ok) {
-            const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
-            throw new Error(detail);
+            throw new Error(describeSyncHttpFailure(body));
           }
           if (await acknowledgeAgentControl<PersistedState>(item, validateControlAck(item, body))) confirmedControls += 1;
         } else if (!response.ok && body && typeof body === "object" && "denial_receipt" in body) {
@@ -398,14 +415,13 @@ export function Workbench() {
           if (await acknowledgeDeniedOutboxItem<PersistedState>(item, receipt)) deniedFinancial += 1;
         } else {
           if (!response.ok) {
-            const detail = body && typeof body === "object" && "error" in body ? String(body.error) : `HTTP ${response.status}`;
-            throw new Error(detail);
+            throw new Error(describeSyncHttpFailure(body));
           }
           if (await acknowledgeOutboxItem<PersistedState>(item, validateAck(item, body))) confirmedFinancial += 1;
         }
       } catch (error) {
         failed += 1;
-        const message = error instanceof Error ? error.message : "No se pudo sincronizar";
+        const message = describeSyncNetworkError(error);
         if (item.kind === "agent_control") await markAgentControlError<PersistedState>(item, message).catch(() => undefined);
         else await markOutboxError<PersistedState>(item, message).catch(() => undefined);
         break;
@@ -441,7 +457,7 @@ export function Workbench() {
           10_000,
         );
         if (!await renew()) return;
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw new Error(describeSyncHttpFailure(body));
         const checked = validateReconciliation(candidate.id, accepted, body);
         if (checked.status === "diverged") reconciliationDiverged = true;
       } catch {
@@ -480,7 +496,7 @@ export function Workbench() {
     }
     if (!navigator.onLine) return;
     await scheduler.request().catch((error) => {
-      setNotice(`Error de sincronización: ${error instanceof Error ? error.message : "intenta nuevamente"}. La cola local permanece durable.`);
+      setNotice(`${describeSyncNetworkError(error)} La cola local permanece durable.`);
     });
   }, [scheduler]);
 
@@ -512,7 +528,7 @@ export function Workbench() {
     };
     void loadAndRegister();
     const connect = () => { setOnline(true); setNotice("Volvió internet. Reintentando la carga en cola…"); void synchronize(); };
-    const disconnect = () => { setOnline(false); setNotice("Sin internet. Puedes seguir trabajando; cada carga quedará en cola."); };
+    const disconnect = () => { setOnline(false); setNotice(SYNC_OFFLINE_NOTICE); };
     window.addEventListener("online", connect);
     window.addEventListener("offline", disconnect);
     const channel = "BroadcastChannel" in window ? new BroadcastChannel(LOCAL_CHANGE_CHANNEL) : null;
@@ -541,6 +557,20 @@ export function Workbench() {
       window.removeEventListener("offline", disconnect);
     };
   }, [applyStoredState, synchronize]);
+
+  useEffect(() => {
+    const controller = subscribePwaInstall({
+      onState: setInstallSnapshot,
+      storage: window.sessionStorage,
+      matchMedia: (query) => window.matchMedia(query),
+      navigatorStandalone: "standalone" in navigator && (navigator as Navigator & { standalone?: boolean }).standalone === true,
+    });
+    installControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      installControllerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (menuOpen) window.requestAnimationFrame(() => menuCloseRef.current?.focus());
@@ -1252,6 +1282,7 @@ export function Workbench() {
       spaceId: scope.spaceId,
       assignmentId: scope.assignmentId,
       userMessage: text,
+      online: navigator.onLine,
     });
     if (scope.spaceId !== spaceId || scope.assignmentId !== agent.id) return;
     if (!outcome.ok) {
@@ -1511,6 +1542,10 @@ export function Workbench() {
     }
   }
 
+  const showInstall = shouldShowInstallPrompt({
+    ...installSnapshot,
+    upgradeOccupiesNotice: upgradeState.phase !== "idle",
+  });
   const reviewAmount = draft ? parseClpInput(draft.amount) : null;
   const studioConfirm = studioDraft ? studioConfirmCopy(studioDraft, space.name) : null;
   const kindFeedback = draft ? draftErrors.kind ?? draft.kindIssue : undefined;
@@ -1640,10 +1675,10 @@ export function Workbench() {
             <span aria-hidden="true">⇩</span><span>Respaldo local<small>{demoMode ? "Exportar datos ficticios" : "Exportar o restaurar manualmente"}</small></span>
           </button>
         </div>
-        <div className="connection"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{demoMode ? "Demostración sin red de datos" : online ? "Con internet" : "Trabajando sin internet"}<small>{demoMode ? SYNTHETIC_DEMO_LABEL : `${pendingSync} en cola para subir`}</small></div>
+        <div className="connection"><span className={demoMode ? "status-dot demo" : online ? "status-dot" : "status-dot offline"} aria-hidden="true" />{demoMode ? "Demostración sin red de datos" : online ? "Con internet" : "Trabajando sin internet"}<small>{demoMode ? SYNTHETIC_DEMO_LABEL : online ? `${pendingSync} en cola para subir` : `${pendingSync} en este dispositivo · se suben al volver internet`}</small></div>
       </aside>
 
-      <section className={`conversation ${demoMode ? "demo-active" : ""}`} aria-labelledby="page-title" inert={!migrationReady || menuOpen || studioOpen || backupOpen || reportOpen ? true : undefined}>
+      <section className={`conversation ${demoMode ? "demo-active" : ""} ${showInstall ? "install-offer" : ""}`} aria-labelledby="page-title" inert={!migrationReady || menuOpen || studioOpen || backupOpen || reportOpen ? true : undefined}>
         {demoMode && <section className="demo-bar" aria-label="Modo de demostración activo">
           <span><strong>{SYNTHETIC_DEMO_LABEL}</strong><small>Espacio local aislado · no envía datos ni acredita cumplimiento tributario</small></span>
           <button type="button" onClick={exitSyntheticDemo}>Salir de la demostración</button>
@@ -1671,6 +1706,15 @@ export function Workbench() {
                 </svg>
               </button>}
         </header>
+        {showInstall && (
+          <section className="install-notice" aria-label={INSTALL_TITLE}>
+            <p><strong>{INSTALL_TITLE}</strong> {INSTALL_BODY}</p>
+            <div className="install-actions">
+              <button className="install-accept" type="button" onClick={() => void installControllerRef.current?.install()}>{INSTALL_ACTION}</button>
+              <button type="button" onClick={() => installControllerRef.current?.dismiss()}>{INSTALL_DISMISS}</button>
+            </div>
+          </section>
+        )}
 
         <header className="conversation-head">
           <div><p className="eyebrow">{spaceKindLabel(space.kind)}{agent?.role ? ` · ${agent.role}` : ""}</p><h1 id="page-title">{agent?.name ?? space.name}</h1></div>
@@ -1919,7 +1963,9 @@ export function Workbench() {
                 ? "Sugerir ficha no disponible: la demostración ficticia no usa la red"
                 : suggestState.phase === "loading"
                   ? "Leyendo el modelo local de este equipo"
-                  : "Sugerir una ficha con el modelo local de este equipo"}
+                  : !online
+                    ? "Sugerir una ficha necesita internet; puedes escribirla a mano"
+                    : "Sugerir una ficha con el modelo local de este equipo"}
               onClick={(event) => void askSuggestion(event.currentTarget)}
             >{suggestState.phase === "loading" ? "Leyendo…" : "Sugerir"}</button>
             <button className="send-button" type="submit" disabled={Boolean(draft) || !composer.trim() || suggestState.phase === "loading"} aria-label="Enviar y revisar">↑</button>

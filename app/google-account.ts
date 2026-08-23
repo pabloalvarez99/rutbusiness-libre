@@ -246,21 +246,38 @@ export async function requestGoogleAccount(options: RequestGoogleAccountOptions)
   const fetchProfile = options.fetchProfile ?? fetchGoogleProfile;
   const now = options.now ?? (() => new Date().toISOString());
 
-  const identity = await loadIdentity();
-  const token = await new Promise<string>((resolve, reject) => {
-    const client = identity.accounts.oauth2.initTokenClient({
-      client_id: options.clientId,
-      scope: GOOGLE_ACCOUNT_SCOPES,
-      callback: (response) => {
-        if (response.access_token) resolve(response.access_token);
-        else reject(new Error(GOOGLE_CANCELLED_MESSAGE));
-      },
-      error_callback: () => reject(new Error(GOOGLE_CANCELLED_MESSAGE)),
+  try {
+    const identity = await loadIdentity();
+    const token = await new Promise<string>((resolve, reject) => {
+      const client = identity.accounts.oauth2.initTokenClient({
+        client_id: options.clientId,
+        scope: GOOGLE_ACCOUNT_SCOPES,
+        callback: (response) => {
+          if (response.access_token) resolve(response.access_token);
+          else reject(new Error(GOOGLE_CANCELLED_MESSAGE));
+        },
+        error_callback: () => reject(new Error(GOOGLE_CANCELLED_MESSAGE)),
+      });
+      client.requestAccessToken();
     });
-    client.requestAccessToken();
-  });
 
-  const account = normalizeGoogleProfile(await fetchProfile(token), now());
-  if (!account) throw new Error(GOOGLE_PROFILE_ERROR_MESSAGE);
-  return account;
+    const account = normalizeGoogleProfile(await fetchProfile(token), now());
+    if (!account) throw new Error(GOOGLE_PROFILE_ERROR_MESSAGE);
+    return account;
+  } catch (error) {
+    if (error instanceof Error) {
+      if (
+        error.message === GOOGLE_CANCELLED_MESSAGE
+        || error.message === GOOGLE_PROFILE_ERROR_MESSAGE
+        || error.message === GOOGLE_OFFLINE_MESSAGE
+        || error.message === GOOGLE_SCRIPT_ERROR_MESSAGE
+      ) {
+        throw error;
+      }
+      if (error.name === "TypeError" || /Failed to fetch|NetworkError|Load failed/i.test(error.message)) {
+        throw new Error(GOOGLE_OFFLINE_MESSAGE);
+      }
+    }
+    throw new Error(GOOGLE_SCRIPT_ERROR_MESSAGE);
+  }
 }

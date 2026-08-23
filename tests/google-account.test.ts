@@ -7,6 +7,7 @@ import {
   GOOGLE_ACCOUNT_STORAGE_KEY,
   GOOGLE_CANCELLED_MESSAGE,
   GOOGLE_CLIENT_ID_ENV,
+  GOOGLE_OFFLINE_MESSAGE,
   GOOGLE_PROFILE_ERROR_MESSAGE,
   GOOGLE_SIGN_IN_LABEL,
   GOOGLE_SIGN_IN_MISCONFIGURED_MESSAGE,
@@ -182,6 +183,28 @@ test("the token flow asks Google with the public client id and returns only the 
   assert.equal(account.email, "amalia@example.cl");
   assert.equal(account.signedInAt, SIGNED_IN_AT);
   assert.equal(GOOGLE_ACCOUNT_STORAGE_KEY, GOOGLE_ACCOUNT_PROTOCOL);
+});
+
+test("a failed fetch while signing in is Spanish, never Failed to fetch", async () => {
+  const identity = async () => ({
+    accounts: {
+      oauth2: {
+        initTokenClient(config: { callback: (response: { access_token?: string }) => void }) {
+          return { requestAccessToken: () => config.callback({ access_token: "ya29.token" }) };
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    requestGoogleAccount({
+      clientId: CLIENT_ID,
+      loadIdentity: identity,
+      fetchProfile: async () => { throw new TypeError("Failed to fetch"); },
+    }),
+    new RegExp(GOOGLE_OFFLINE_MESSAGE),
+  );
+  assert.doesNotMatch(GOOGLE_OFFLINE_MESSAGE, /Failed to fetch|TypeError|http|NEXT_PUBLIC/iu);
+  assert.match(GOOGLE_OFFLINE_MESSAGE, /sin cuenta/u);
 });
 
 test("a cancelled popup or an unusable profile signs nobody in", async () => {

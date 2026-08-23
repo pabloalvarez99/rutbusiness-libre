@@ -376,6 +376,38 @@ export type SyncOutcome = {
   reconciliationFailed: boolean;
 };
 
+export const SYNC_OFFLINE_NOTICE =
+  "Sin internet. Puedes seguir trabajando; cada carga quedará en cola.";
+export const SYNC_NETWORK_FAILURE =
+  "No hay conexión con el servidor. Tus registros siguen en este dispositivo y se subirán cuando vuelva internet.";
+export const SYNC_TIMEOUT_NOTICE =
+  "El servidor tardó demasiado. Tus registros siguen en este dispositivo; se reintentará cuando haya conexión.";
+export const SYNC_HTTP_FAILURE =
+  "El servidor no pudo confirmar este cambio. Queda en la cola local.";
+
+const SYNC_NETWORK_LEAK = /Failed to fetch|NetworkError|Load failed|Network request failed|ERR_INTERNET|ERR_NAME_NOT_RESOLVED|TypeError|fetch failed/i;
+const SYNC_TECHNICAL = /https?:\/\/|localhost|127\.0\.0\.1|os error|fetch|NEXT_PUBLIC|undefined|null/i;
+
+/** Shop Spanish for a failed drain, never a raw fetch dump or an HTTP status. */
+export function describeSyncNetworkError(error: unknown): string {
+  const raw = error instanceof Error ? error.message.trim() : "";
+  if (error instanceof Error && error.name === "AbortError") return SYNC_TIMEOUT_NOTICE;
+  if (!raw) return SYNC_NETWORK_FAILURE;
+  if (/tiempo de espera|timeout/i.test(raw)) return SYNC_TIMEOUT_NOTICE;
+  if (SYNC_NETWORK_LEAK.test(raw)) return SYNC_NETWORK_FAILURE;
+  if (/^HTTP \d{3}\b/.test(raw) || SYNC_TECHNICAL.test(raw) || /^\d{3}\b/.test(raw)) return SYNC_HTTP_FAILURE;
+  return raw;
+}
+
+/** Keep a Spanish API detail when it is already written for the person. */
+export function describeSyncHttpFailure(body: unknown): string {
+  const detail = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+    ? (body as { error: string }).error.trim()
+    : "";
+  if (detail && !SYNC_TECHNICAL.test(detail) && !/\b\d{3}\b/.test(detail)) return detail;
+  return SYNC_HTTP_FAILURE;
+}
+
 /** Keeps mixed-result notices factual: successes never hide durable pending work. */
 export function describeSyncOutcome(outcome: SyncOutcome): string {
   const confirmed = outcome.confirmedFinancial + outcome.confirmedControls;

@@ -92,7 +92,10 @@ test("ships a scoped PWA and no disposable starter", async () => {
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
   assert.match(workbench, /Guardado localmente · carga en cola/);
   assert.match(workbench, /Confirmado por servidor/);
-  assert.match(workbench, /Error de sincronización/);
+  assert.match(workbench, /describeSyncNetworkError/);
+  assert.match(workbench, /SYNC_OFFLINE_NOTICE/);
+  assert.match(workbench, /shouldShowInstallPrompt/);
+  assert.match(workbench, /INSTALL_ACTION/);
   assert.match(workbench, /studioConfirmCopy\(studioDraft, space\.name\)/);
   assert.match(workbench, /studioIntro\(studioDraft\)/);
   assert.match(workbench, /Guardado localmente · aplicación en cola/);

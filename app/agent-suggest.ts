@@ -190,6 +190,8 @@ export const LOCAL_MODEL_UNREADABLE_MESSAGE =
   "El modelo local respondió algo que no se pudo leer. Escribe la ficha a mano.";
 export const LOCAL_MODEL_ABSENT_MESSAGE =
   "Las sugerencias funcionan con el modelo instalado en tu equipo, y aquí no está disponible. Escribe la ficha a mano.";
+export const LOCAL_MODEL_OFFLINE_MESSAGE =
+  "Sin internet no puedo pedir una lectura al modelo. Escribe la ficha a mano; se guarda en este dispositivo.";
 
 /**
  * A 5xx is about the model, so it gets fixed copy. A 4xx is about this request,
@@ -216,6 +218,8 @@ export type SuggestRequestInput = {
   contextCount?: number;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** When false, do not fetch: the person can still write the ficha by hand. */
+  online?: boolean;
 };
 
 /** Asks the local API for a draft. It never posts a command and never retries silently. */
@@ -227,6 +231,9 @@ export async function requestAgentSuggestion(input: SuggestRequestInput): Promis
   }
   if (!input.baseUrl) {
     return { ok: false, error: LOCAL_MODEL_ABSENT_MESSAGE };
+  }
+  if (input.online === false) {
+    return { ok: false, error: LOCAL_MODEL_OFFLINE_MESSAGE };
   }
   const call = input.fetchImpl ?? fetch;
   const controller = new AbortController();

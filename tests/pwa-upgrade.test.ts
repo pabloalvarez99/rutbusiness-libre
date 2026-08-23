@@ -60,7 +60,8 @@ test("a service-worker interruption terminates finitely without reload and leave
   }]);
   assert.equal(states.at(-1)?.phase, "blocked");
   assert.equal(states.at(-1)?.action, "retry");
-  assert.match(states.at(-1)?.message ?? "", /service worker se interrumpió.*No se recargó ni se cambió ningún dato/u);
+  assert.match(states.at(-1)?.message ?? "", /se interrumpió.*No se recargó ni se cambió ningún dato/u);
+  assert.doesNotMatch(states.at(-1)?.message ?? "", /service worker/iu);
   controller.dispose();
   context.diagnostic(`activation seed=${seed} local-version=3 boundary=worker-interruption`);
 });

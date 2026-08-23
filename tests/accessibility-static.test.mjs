@@ -15,10 +15,11 @@ function contrast(foreground, background) {
 }
 
 test("mobile transaction source keeps durable scope and explicit accessibility semantics", async () => {
-  const [workbench, css, pwaUpgrade, accountBar, reportView] = await Promise.all([
+  const [workbench, css, pwaUpgrade, pwaInstall, accountBar, reportView] = await Promise.all([
     readFile(new URL("../app/workbench.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../app/pwa-upgrade.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/pwa-install.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/account-bar.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/local-report-view.ts", import.meta.url), "utf8"),
   ]);
@@ -77,6 +78,16 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(workbench, /Preparar actualización/);
   assert.match(workbench, /Recargar cuando termine/);
   assert.match(pwaUpgrade, /no se hará automáticamente/);
+  assert.match(pwaUpgrade, /no se borra nada/);
+  assert.doesNotMatch(pwaUpgrade, /service worker se interrumpió/);
+  assert.match(workbench, /shouldShowInstallPrompt/);
+  assert.match(workbench, /className="install-notice"/);
+  assert.match(workbench, /install-offer/);
+  assert.match(css, /\.conversation\.install-offer \{/);
+  assert.match(pwaInstall, /beforeinstallprompt/);
+  assert.match(pwaInstall, /Ahora no/);
+  assert.match(pwaInstall, /preventDefault/);
+  assert.doesNotMatch(pwaInstall, /Add to Home Screen|Install app\?/);
 
   assert.match(workbench, /registro interno/);
   assert.match(workbench, /queda primero en este dispositivo/);
@@ -135,6 +146,10 @@ test("mobile transaction source keeps durable scope and explicit accessibility s
   assert.match(css, /\.ledger-pagination > div \{ display: grid; grid-template-columns: 1fr/);
   assert.match(css, /\.google-signin \{ min-height: 46px/);
   assert.match(css, /\.account-signout \{ min-height: 44px/);
+  assert.match(css, /\.install-notice \{/);
+  assert.doesNotMatch(css, /\.install-notice \{[^}]*position: fixed/s);
+  assert.match(css, /\.install-actions button \{[^}]*min-height: 44px/s);
+  assert.match(css, /\.install-actions \.install-accept \{/);
   assert.match(css, /\.account-notice:empty \{ display: none; \}/);
   assert.match(css, /\.account-bar \+ \.shell \{ min-height: calc\(100dvh - var\(--account-bar\)\)/);
   assert.match(css, /\.account-bar \+ \.shell \.conversation \{ height: calc\(100dvh - var\(--account-bar\)\)/);
